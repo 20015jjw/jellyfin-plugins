@@ -11,7 +11,7 @@
         "version": "1.1.1.0",
         "changelog": "Shows which item is being worked on (settings page and activity log). Adds a configurable time limit per item, default 30 minutes.",
         "targetAbi": "12.4.0.0",
-        "sourceUrl": "https://github.com/20015jjw/jellyfin-plugin-reidentify-by-tmdb/releases/download/v1.1.1.0/reidentify-by-tmdb_1.1.1.0.zip",
+        "sourceUrl": "https://github.com/20015jjw/jellyfin-plugins/releases/download/v1.1.1.0/reidentify-by-tmdb_1.1.1.0.zip",
         "checksum": "2f37767ba862fe3d2a0d4d271461d72b",
         "timestamp": "2026-11-23T20:11:55Z"
       },
@@ -19,10 +19,19 @@
         "version": "1.1.0.0",
         "changelog": "First repository release: re-identify once per item, automatic handling of new items, settings page with activity log.",
         "targetAbi": "12.4.0.0",
-        "sourceUrl": "https://github.com/20015jjw/jellyfin-plugin-reidentify-by-tmdb/releases/download/v1.1.0.0/reidentify-by-tmdb_1.1.0.0.zip",
+        "sourceUrl": "https://github.com/20015jjw/jellyfin-plugins/releases/download/v1.1.0.0/reidentify-by-tmdb_1.1.0.0.zip",
         "checksum": "5f7f8b43c9af337e7b563687522518f6",
         "timestamp": "2026-11-23T19:56:04Z"
       }
     ]
+  },
+  {
+    "guid": "9f55c839-0faf-436e-b4f2-b81e13fccc85",
+    "name": "Tidy Continue Watching",
+    "description": "Shows one Continue Watching entry per show (its most recently played episode) and hides anything already marked played. Works in every client, since it changes what the server returns.",
+    "overview": "One Continue Watching entry per show, no finished episodes",
+    "owner": "20015jjw",
+    "category": "General",
+    "versions": []
   }
 ]

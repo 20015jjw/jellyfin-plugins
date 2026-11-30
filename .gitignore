@@ -1,5 +1,6 @@
 bin/
 obj/
 dist/
-# Private deployment notes (LAN addresses); never publish.
-HANDOFF.md
+# Private deployment notes (LAN addresses) and old build archives; never publish.
+HANDOFF*.md
+*.zip
