@@ -32,6 +32,15 @@
     "overview": "One Continue Watching entry per show, no finished episodes",
     "owner": "20015jjw",
     "category": "General",
-    "versions": []
+    "versions": [
+      {
+        "version": "1.0.0.0",
+        "changelog": "First release: one Continue Watching entry per show (its most recently played episode), and finished items are hidden.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/20015jjw/jellyfin-plugins/releases/download/TidyContinueWatching-v1.0.0.0/tidy-continue-watching_1.0.0.0.zip",
+        "checksum": "07b92584efd592f1122584c826e98615",
+        "timestamp": "2026-11-30T02:54:46Z"
+      }
+    ]
   }
 ]
