@@ -3,6 +3,11 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Jellyfin.Data.Enums;
+using Jellyfin.Database.Implementations.Entities;
+using MediaBrowser.Controller.Dto;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.TV;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Querying;
 using Microsoft.AspNetCore.Mvc;
@@ -14,7 +19,7 @@ namespace Jellyfin.Plugin.TidyContinueWatching;
 
 /// <summary>
 /// Rewrites the result of the resume-items endpoints (what every client shows as Continue Watching):
-/// one entry per series, and nothing that is already marked played.
+/// for each series only its Next Up episode, and nothing that is already marked played.
 /// </summary>
 /// <remarks>
 /// The server pages the list before we see it, so the filter asks it for the whole list
@@ -27,9 +32,13 @@ public class ResumeItemsFilter : IAsyncActionFilter
     /// </summary>
     public const int FetchLimit = 1000;
 
+    private const string UserIdArg = "userId";
     private const string StartIndexArg = "startIndex";
     private const string LimitArg = "limit";
     private const string EnableUserDataArg = "enableUserData";
+
+    // Jellyfin.Api's InternalClaimTypes.UserId; that assembly isn't referenced by plugins.
+    private const string UserIdClaim = "Jellyfin-UserId";
 
     private static readonly HashSet<string> _resumeActions = new(StringComparer.Ordinal)
     {
@@ -37,14 +46,20 @@ public class ResumeItemsFilter : IAsyncActionFilter
         "GetResumeItemsLegacy",
     };
 
+    private readonly ITVSeriesManager _tvSeriesManager;
+    private readonly IUserManager _userManager;
     private readonly ILogger<ResumeItemsFilter> _logger;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ResumeItemsFilter"/> class.
     /// </summary>
+    /// <param name="tvSeriesManager">The TV series manager, for Next Up.</param>
+    /// <param name="userManager">The user manager.</param>
     /// <param name="logger">The logger.</param>
-    public ResumeItemsFilter(ILogger<ResumeItemsFilter> logger)
+    public ResumeItemsFilter(ITVSeriesManager tvSeriesManager, IUserManager userManager, ILogger<ResumeItemsFilter> logger)
     {
+        _tvSeriesManager = tvSeriesManager;
+        _userManager = userManager;
         _logger = logger;
     }
 
@@ -64,6 +79,11 @@ public class ResumeItemsFilter : IAsyncActionFilter
         var limit = args.TryGetValue(LimitArg, out var l) ? l as int? : null;
         var enableUserData = args.TryGetValue(EnableUserDataArg, out var u) ? u as bool? : null;
 
+        // Same rule as the endpoint itself: an explicit user id wins, otherwise the signed-in user.
+        var userId = args.TryGetValue(UserIdArg, out var id) && id is Guid g && g != Guid.Empty
+            ? g
+            : Guid.TryParse(context.HttpContext.User.FindFirst(UserIdClaim)?.Value, out var claimId) ? claimId : Guid.Empty;
+
         // Fetch from the top, and always with user data: the played flag lives there.
         args[StartIndexArg] = null;
         args[LimitArg] = FetchLimit;
@@ -79,7 +99,14 @@ public class ResumeItemsFilter : IAsyncActionFilter
 
         try
         {
-            var tidy = Tidy(result.Items);
+            var user = userId == Guid.Empty ? null : _userManager.GetUserById(userId);
+            if (user is null)
+            {
+                _logger.LogWarning("Could not tell which user asked for Continue Watching; returning it unchanged");
+                return;
+            }
+
+            var tidy = Tidy(result.Items, seriesId => GetNextUpIds(user, seriesId));
 
             IEnumerable<BaseItemDto> page = tidy.Skip(Math.Max(0, startIndex ?? 0));
             if (limit is >= 0)
@@ -112,27 +139,44 @@ public class ResumeItemsFilter : IAsyncActionFilter
     }
 
     /// <summary>
-    /// Keeps, for each series, only its most recently played episode, and drops anything already played.
+    /// Keeps, for each series, only the resume entry for the episode Jellyfin calls Next Up, and drops
+    /// any other item that is already played.
     /// </summary>
     /// <param name="items">Resumable items, most recently played first (the server's order).</param>
+    /// <param name="getNextUpIds">
+    /// For a series id, the ids of its Next Up episode (every version of it), or an empty set if it has none.
+    /// Called at most once per series.
+    /// </param>
     /// <returns>The tidied list, in the same order.</returns>
     /// <remarks>
-    /// The series is decided by its most recently played episode: if that one is finished, the series
-    /// is left out entirely, rather than falling back to an older, half-watched episode.
+    /// Next Up is the episode after the furthest one you have finished, the same one the series page shows.
+    /// Going by it rather than by which episode was touched last means a stale progress report from another
+    /// device (an episode finished on one device but still open on another) can't hide or replace the
+    /// episode you're actually on. If Next Up has no saved position, the series is left to the Next Up row.
     /// </remarks>
-    public static List<BaseItemDto> Tidy(IReadOnlyList<BaseItemDto> items)
+    public static List<BaseItemDto> Tidy(IReadOnlyList<BaseItemDto> items, Func<Guid, IReadOnlySet<Guid>> getNextUpIds)
     {
-        var seenSeries = new HashSet<Guid>();
+        var nextUpBySeries = new Dictionary<Guid, IReadOnlySet<Guid>>();
+        var shownSeries = new HashSet<Guid>();
         var kept = new List<BaseItemDto>(items.Count);
 
         foreach (var item in items)
         {
-            if (item.Type == BaseItemKind.Episode
-                && item.SeriesId is { } seriesId
-                && seriesId != Guid.Empty
-                && !seenSeries.Add(seriesId))
+            if (item.Type == BaseItemKind.Episode && item.SeriesId is { } seriesId && seriesId != Guid.Empty)
             {
-                continue; // an episode of this series was played more recently
+                if (!nextUpBySeries.TryGetValue(seriesId, out var nextUpIds))
+                {
+                    nextUpIds = getNextUpIds(seriesId);
+                    nextUpBySeries[seriesId] = nextUpIds;
+                }
+
+                // Only the Next Up episode, and only once even if several of its versions have progress.
+                if (nextUpIds.Contains(item.Id) && shownSeries.Add(seriesId))
+                {
+                    kept.Add(item);
+                }
+
+                continue;
             }
 
             if (item.UserData?.Played == true)
@@ -144,5 +188,27 @@ public class ResumeItemsFilter : IAsyncActionFilter
         }
 
         return kept;
+    }
+
+    private IReadOnlySet<Guid> GetNextUpIds(User user, Guid seriesId)
+    {
+        var nextUp = _tvSeriesManager.GetNextUp(
+            new NextUpQuery
+            {
+                User = user,
+                SeriesId = seriesId,
+                Limit = 1,
+                EnableResumable = true,
+                EnableRewatching = false,
+                EnableTotalRecordCount = false,
+            },
+            new DtoOptions(false)).Items.FirstOrDefault();
+
+        return nextUp switch
+        {
+            null => new HashSet<Guid>(),
+            Video video => video.GetAllVersions().Select(v => v.Id).Append(video.Id).ToHashSet(),
+            _ => new HashSet<Guid> { nextUp.Id },
+        };
     }
 }

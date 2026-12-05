@@ -3,7 +3,7 @@
 | Plugin | What it does |
 | --- | --- |
 | [Reidentify by TMDB ID](ReidentifyByTmdb/) | Re-runs Identify on each movie and series, once, using the TMDB ID already stored on the item. |
-| [Tidy Continue Watching](TidyContinueWatching/) | One Continue Watching entry per show, and no finished episodes. |
+| [Tidy Continue Watching](TidyContinueWatching/) | One Continue Watching entry per show (its Next Up episode), unaffected by switching devices. |
 
 ## Install
 
