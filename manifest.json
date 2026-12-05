@@ -34,6 +34,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "1.0.1.0",
+        "changelog": "Each show's Continue Watching entry is now its Next Up episode (the one the show page lists). Switching devices can no longer hide a show you're watching.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/20015jjw/jellyfin-plugins/releases/download/TidyContinueWatching-v1.0.1.0/tidy-continue-watching_1.0.1.0.zip",
+        "checksum": "edaed4e857bf51b47447a9478f1d0b43",
+        "timestamp": "2026-12-05T20:17:34Z"
+      },
+      {
         "version": "1.0.0.0",
         "changelog": "First release: one Continue Watching entry per show (its most recently played episode), and finished items are hidden.",
         "targetAbi": "12.4.0.0",
