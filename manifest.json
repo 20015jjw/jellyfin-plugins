@@ -34,6 +34,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "1.1.0.0",
+        "changelog": "When a device resumes an episode you already finished elsewhere, it shows a toast, queues the episode you're on so Next (and the Up Next popup) goes there, and starts it at your saved position.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/20015jjw/jellyfin-plugins/releases/download/TidyContinueWatching-v1.1.0.0/tidy-continue-watching_1.1.0.0.zip",
+        "checksum": "1318ae555dcf07a24e789dc93b30ce54",
+        "timestamp": "2026-12-06T04:09:07Z"
+      },
+      {
         "version": "1.0.1.0",
         "changelog": "Each show's Continue Watching entry is now its Next Up episode (the one the show page lists). Switching devices can no longer hide a show you're watching.",
         "targetAbi": "12.4.0.0",
