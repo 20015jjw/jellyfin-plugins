@@ -28,7 +28,7 @@
   {
     "guid": "9f55c839-0faf-436e-b4f2-b81e13fccc85",
     "name": "Tidy Continue Watching",
-    "description": "Shows one Continue Watching entry per show (its Next Up episode, so switching devices cannot confuse it) and hides movies already marked played. Works in every client, since it changes what the server returns.",
+    "description": "Shows one Continue Watching entry per show (its Next Up episode, so switching devices cannot confuse it) and hides movies already marked played. When a device resumes an episode you already finished elsewhere, it offers a jump to where you are.",
     "overview": "One Continue Watching entry per show: its Next Up episode",
     "owner": "20015jjw",
     "category": "General",

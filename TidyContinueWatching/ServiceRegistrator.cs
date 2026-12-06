@@ -16,5 +16,8 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         // Plugins register into the same service collection as the web host, so this adds a
         // global MVC filter. It ignores every action except the resume-items endpoints.
         serviceCollection.Configure<MvcOptions>(options => options.Filters.Add<ResumeItemsFilter>());
+
+        // Offers the way forward when a device resumes an episode already finished elsewhere.
+        serviceCollection.AddHostedService<StaleEpisodeNudge>();
     }
 }

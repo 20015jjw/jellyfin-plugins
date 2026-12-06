@@ -12,6 +12,19 @@ Cleans up the **Continue Watching** row:
   you're actually on.
 - **Movies:** kept, unless already marked played.
 
+### Picking up where another device left off
+
+If a device resumes an episode you've already finished, and it's the episode right before the show's
+Next Up which has saved progress (typically a tab left open on another device), the plugin:
+
+1. shows a toast on that device: *"Friends S4E22 is at 12:34 on another device. Press Next ⏭ to jump there."*
+2. queues that episode next, so the player's **Next** button, and the **Up Next** popup near the end of
+   the current episode, go there; and
+3. moves it to the saved position once it starts (a queued episode would otherwise start from 0:00).
+
+Nothing changes if you ignore it. It's offered once per episode per device, and only to players that
+accept remote control (the web client does; native apps vary).
+
 It changes what the server returns for Continue Watching, so it works the same in the web
 client, the TV apps and the mobile apps. Nothing in the database is changed: disable or
 uninstall the plugin and the row is back to normal.

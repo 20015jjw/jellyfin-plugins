@@ -1,0 +1,331 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Jellyfin.Database.Implementations.Entities;
+using MediaBrowser.Controller.Dto;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.TV;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Session;
+using MediaBrowser.Controller.TV;
+using MediaBrowser.Model.Querying;
+using MediaBrowser.Model.Session;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.TidyContinueWatching;
+
+/// <summary>
+/// Notices when a device resumes an episode you already finished (typically a tab left open on another
+/// device) while the next episode has progress, and offers the way forward: a toast on that device, the next
+/// episode queued so the player's Next button (and its Up Next popup) goes there, and a seek to the saved
+/// position once that episode starts.
+/// </summary>
+public sealed class StaleEpisodeNudge : IHostedService
+{
+    private static readonly TimeSpan _recheckInterval = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan _seekWindow = TimeSpan.FromHours(6);
+
+    // A queued episode that starts this far before its saved position gets moved there.
+    private static readonly long _seekToleranceTicks = TimeSpan.FromSeconds(30).Ticks;
+
+    private readonly ISessionManager _sessionManager;
+    private readonly IUserDataManager _userDataManager;
+    private readonly ITVSeriesManager _tvSeriesManager;
+    private readonly ILogger<StaleEpisodeNudge> _logger;
+
+    // (session, episode) pairs already nudged, and when each was last looked at.
+    private readonly ConcurrentDictionary<(string SessionId, Guid ItemId), DateTime> _nudged = new();
+    private readonly ConcurrentDictionary<(string SessionId, Guid ItemId), DateTime> _lastChecked = new();
+
+    // Per session: the queued episode to move to its saved position when it starts.
+    private readonly ConcurrentDictionary<string, PendingSeek> _pendingSeeks = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="StaleEpisodeNudge"/> class.
+    /// </summary>
+    /// <param name="sessionManager">The session manager.</param>
+    /// <param name="userDataManager">The user data manager.</param>
+    /// <param name="tvSeriesManager">The TV series manager, for Next Up.</param>
+    /// <param name="logger">The logger.</param>
+    public StaleEpisodeNudge(
+        ISessionManager sessionManager,
+        IUserDataManager userDataManager,
+        ITVSeriesManager tvSeriesManager,
+        ILogger<StaleEpisodeNudge> logger)
+    {
+        _sessionManager = sessionManager;
+        _userDataManager = userDataManager;
+        _tvSeriesManager = tvSeriesManager;
+        _logger = logger;
+    }
+
+    /// <inheritdoc />
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        _sessionManager.PlaybackStart += OnPlaybackStart;
+        _sessionManager.PlaybackProgress += OnPlaybackProgress;
+        return Task.CompletedTask;
+    }
+
+    /// <inheritdoc />
+    public Task StopAsync(CancellationToken cancellationToken)
+    {
+        _sessionManager.PlaybackStart -= OnPlaybackStart;
+        _sessionManager.PlaybackProgress -= OnPlaybackProgress;
+        return Task.CompletedTask;
+    }
+
+    private void OnPlaybackStart(object? sender, PlaybackProgressEventArgs e) => Dispatch(e, isStart: true);
+
+    private void OnPlaybackProgress(object? sender, PlaybackProgressEventArgs e) => Dispatch(e, isStart: false);
+
+    private void Dispatch(PlaybackProgressEventArgs e, bool isStart)
+    {
+        if (e.Session is null || e.Item is not Episode || e.Users is not { Count: > 0 })
+        {
+            return;
+        }
+
+        // Off the session manager's thread; never let a failure here affect playback reporting.
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await HandleAsync(e, isStart).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Tidy Continue Watching: error while checking {Item} on {Device}", e.Item.Name, e.Session.DeviceName);
+            }
+        });
+    }
+
+    private async Task HandleAsync(PlaybackProgressEventArgs e, bool isStart)
+    {
+        var session = e.Session;
+        var episode = (Episode)e.Item;
+        var user = e.Users[0];
+
+        if (_pendingSeeks.TryGetValue(session.Id, out var pending) && pending.ItemIds.Contains(episode.Id))
+        {
+            await HandlePendingSeekAsync(e, session, episode, user, pending, isStart).ConfigureAwait(false);
+            return;
+        }
+
+        if (e.IsPaused)
+        {
+            return;
+        }
+
+        var key = (session.Id, episode.Id);
+        var now = DateTime.UtcNow;
+        if (_nudged.ContainsKey(key)
+            || (_lastChecked.TryGetValue(key, out var last) && now - last < _recheckInterval))
+        {
+            return;
+        }
+
+        _lastChecked[key] = now;
+
+        // Cheap test first: only an episode that's already finished can be a stale one.
+        if (_userDataManager.GetUserData(user, episode) is not { Played: true })
+        {
+            return;
+        }
+
+        var series = episode.Series;
+        var nextUp = series is null ? null : GetNextUp(user, series.Id);
+        if (series is null || nextUp is null || SameEpisode(nextUp, episode))
+        {
+            return;
+        }
+
+        var nextUpPosition = GetSavedPosition(user, nextUp);
+        if (nextUpPosition <= 0)
+        {
+            _logger.LogDebug("Tidy Continue Watching: {Episode} is finished but Next Up {NextUp} has no progress", Describe(episode), Describe(nextUp));
+            return;
+        }
+
+        if (!IsImmediatelyBefore(series, user, episode, nextUp))
+        {
+            _logger.LogDebug("Tidy Continue Watching: {Episode} is not the episode right before Next Up {NextUp}; leaving it alone", Describe(episode), Describe(nextUp));
+            return;
+        }
+
+        if (!session.SupportsMediaControl)
+        {
+            _logger.LogInformation(
+                "Tidy Continue Watching: {Device} ({Client}) resumed finished {Episode}, but it can't be remote-controlled",
+                session.DeviceName,
+                session.Client,
+                Describe(episode));
+            return;
+        }
+
+        _nudged[key] = now;
+        Prune(_nudged, now - TimeSpan.FromDays(1));
+        Prune(_lastChecked, now - TimeSpan.FromHours(1));
+
+        _pendingSeeks[session.Id] = new PendingSeek(VersionIds(nextUp), nextUpPosition, now + _seekWindow);
+
+        _logger.LogInformation(
+            "Tidy Continue Watching: {Device} ({Client}) resumed finished {Episode}; offering {NextUp} at {Position}",
+            session.DeviceName,
+            session.Client,
+            Describe(episode),
+            Describe(nextUp),
+            FormatPosition(nextUpPosition));
+
+        await _sessionManager.SendMessageCommand(
+            null!,
+            session.Id,
+            new MessageCommand
+            {
+                Header = "You're further along",
+                Text = string.Format(
+                    CultureInfo.InvariantCulture,
+                    "{0} is at {1} on another device. Press Next ⏭ to jump there.",
+                    Describe(nextUp),
+                    FormatPosition(nextUpPosition)),
+                TimeoutMs = 10000,
+            },
+            CancellationToken.None).ConfigureAwait(false);
+
+        await _sessionManager.SendPlayCommand(
+            null!,
+            session.Id,
+            new PlayRequest
+            {
+                ItemIds = [nextUp.Id],
+                PlayCommand = PlayCommand.PlayNext,
+                ControllingUserId = user.Id,
+            },
+            CancellationToken.None).ConfigureAwait(false);
+    }
+
+    private async Task HandlePendingSeekAsync(
+        PlaybackProgressEventArgs e,
+        SessionInfo session,
+        Episode episode,
+        User user,
+        PendingSeek pending,
+        bool isStart)
+    {
+        if (DateTime.UtcNow > pending.Expires)
+        {
+            _pendingSeeks.TryRemove(session.Id, out _);
+            return;
+        }
+
+        if (isStart)
+        {
+            // The saved position is still intact at start (the first progress report from near 0:00
+            // overwrites it), so refresh the target in case it moved since the nudge.
+            var fresh = GetSavedPosition(user, episode);
+            if (fresh > 0)
+            {
+                _pendingSeeks[session.Id] = pending with { PositionTicks = fresh };
+            }
+
+            return;
+        }
+
+        // Wait for a progress report: by then the player is ready to take a seek.
+        _pendingSeeks.TryRemove(session.Id, out _);
+        var position = e.PlaybackPositionTicks ?? 0;
+        if (position >= pending.PositionTicks - _seekToleranceTicks)
+        {
+            return; // already there, or past it
+        }
+
+        _logger.LogInformation(
+            "Tidy Continue Watching: {Device} started {Episode} at {From}; moving it to {To}",
+            session.DeviceName,
+            Describe(episode),
+            FormatPosition(position),
+            FormatPosition(pending.PositionTicks));
+
+        await _sessionManager.SendPlaystateCommand(
+            null!,
+            session.Id,
+            new PlaystateRequest
+            {
+                Command = PlaystateCommand.Seek,
+                SeekPositionTicks = pending.PositionTicks,
+            },
+            CancellationToken.None).ConfigureAwait(false);
+    }
+
+    private BaseItem? GetNextUp(User user, Guid seriesId)
+    {
+        return _tvSeriesManager.GetNextUp(
+            new NextUpQuery
+            {
+                User = user,
+                SeriesId = seriesId,
+                Limit = 1,
+                EnableResumable = true,
+                EnableRewatching = false,
+                EnableTotalRecordCount = false,
+            },
+            new DtoOptions(false)).Items.FirstOrDefault();
+    }
+
+    private long GetSavedPosition(User user, BaseItem item)
+    {
+        var versions = item is Video video ? video.GetAllVersions().Cast<BaseItem>().Append(item) : [item];
+        return versions.Max(v => _userDataManager.GetUserData(user, v)?.PlaybackPositionTicks ?? 0);
+    }
+
+    private static bool IsImmediatelyBefore(Series series, User user, Episode episode, BaseItem nextUp)
+    {
+        var order = series.GetEpisodes(user, new DtoOptions(false) { EnableImages = false }, false)
+            .Where(i => !i.IsVirtualItem)
+            .Select(i => i.Id)
+            .ToList();
+
+        var episodeIndex = order.IndexOf(PrimaryId(episode));
+        var nextUpIndex = order.IndexOf(PrimaryId(nextUp));
+        return episodeIndex >= 0 && nextUpIndex == episodeIndex + 1;
+    }
+
+    private static Guid PrimaryId(BaseItem item) =>
+        item is Video { PrimaryVersionId: { } primary } ? primary : item.Id;
+
+    private static bool SameEpisode(BaseItem a, BaseItem b) => PrimaryId(a) == PrimaryId(b);
+
+    private static HashSet<Guid> VersionIds(BaseItem item) =>
+        item is Video video ? video.GetAllVersions().Select(v => v.Id).Append(item.Id).ToHashSet() : [item.Id];
+
+    private static string Describe(BaseItem item) => item is Episode ep
+        ? string.Format(CultureInfo.InvariantCulture, "{0} S{1}E{2}", ep.SeriesName, ep.ParentIndexNumber, ep.IndexNumber)
+        : item.Name;
+
+    private static string FormatPosition(long ticks)
+    {
+        var t = TimeSpan.FromTicks(ticks);
+        return t.TotalHours >= 1
+            ? t.ToString(@"h\:mm\:ss", CultureInfo.InvariantCulture)
+            : t.ToString(@"m\:ss", CultureInfo.InvariantCulture);
+    }
+
+    private static void Prune<TKey>(ConcurrentDictionary<TKey, DateTime> map, DateTime olderThan)
+        where TKey : notnull
+    {
+        foreach (var (key, when) in map)
+        {
+            if (when < olderThan)
+            {
+                map.TryRemove(key, out _);
+            }
+        }
+    }
+
+    private sealed record PendingSeek(HashSet<Guid> ItemIds, long PositionTicks, DateTime Expires);
+}
