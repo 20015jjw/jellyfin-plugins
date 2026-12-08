@@ -34,6 +34,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "1.2.0.0",
+        "changelog": "When a device resumes an episode or movie from an old spot while another device has played at least 15 s further, it jumps there with a toast.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/20015jjw/jellyfin-plugins/releases/download/TidyContinueWatching-v1.2.0.0/tidy-continue-watching_1.2.0.0.zip",
+        "checksum": "eacd1ed4e028b4f1805e696349706db4",
+        "timestamp": "2026-12-08T09:22:57Z"
+      },
+      {
         "version": "1.1.0.0",
         "changelog": "When a device resumes an episode you already finished elsewhere, it shows a toast, queues the episode you're on so Next (and the Up Next popup) goes there, and starts it at your saved position.",
         "targetAbi": "12.4.0.0",
