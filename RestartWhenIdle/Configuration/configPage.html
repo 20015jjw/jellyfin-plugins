@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Restart When Idle</title>
+</head>
+<body>
+    <div id="RestartWhenIdleConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox">
+        <div data-role="content">
+            <div class="content-primary">
+                <form id="RestartWhenIdleConfigForm">
+                    <div class="verticalSection">
+                        <h2 class="sectionTitle">Restart When Idle</h2>
+                        <div class="fieldDescription">
+                            Installed plugin updates (and some settings) only take effect after a restart. This restarts the
+                            server for you once one is waiting and nobody is watching, the same way the Dashboard's Restart
+                            button does. A player left paused doesn't count as watching.
+                        </div>
+                    </div>
+
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input id="rwiEnabled" type="checkbox" is="emby-checkbox" />
+                            <span>Restart automatically</span>
+                        </label>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="rwiIdleMinutes">Nothing playing for (minutes)</label>
+                        <input id="rwiIdleMinutes" type="number" is="emby-input" min="0" step="1" />
+                        <div class="fieldDescription">How long nothing may have been playing before restarting.</div>
+                    </div>
+
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input id="rwiOnlyInWindow" type="checkbox" is="emby-checkbox" />
+                            <span>Only restart between</span>
+                        </label>
+                        <div class="fieldDescription checkboxFieldDescription">
+                            When off, any quiet moment will do.
+                        </div>
+                    </div>
+
+                    <div style="display: flex; gap: 1em; flex-wrap: wrap;">
+                        <div class="inputContainer" style="flex: 1; min-width: 10em;">
+                            <label class="inputLabel inputLabelUnfocused" for="rwiWindowStart">From</label>
+                            <input id="rwiWindowStart" type="time" is="emby-input" />
+                        </div>
+                        <div class="inputContainer" style="flex: 1; min-width: 10em;">
+                            <label class="inputLabel inputLabelUnfocused" for="rwiWindowEnd">Until</label>
+                            <input id="rwiWindowEnd" type="time" is="emby-input" />
+                        </div>
+                    </div>
+                    <div class="fieldDescription" style="margin-top: -1em; margin-bottom: 1.5em;">
+                        Server time: <span id="rwiServerTime">–</span>. An end earlier than the start runs past midnight
+                        (for example 23:00 until 05:00).
+                    </div>
+
+                    <div>
+                        <button is="emby-button" type="submit" class="raised button-submit block emby-button">
+                            <span>Save</span>
+                        </button>
+                    </div>
+                </form>
+
+                <div class="verticalSection" style="margin-top: 2em;">
+                    <h3 class="sectionTitle">Status</h3>
+                    <div id="rwiReason">–</div>
+                    <div id="rwiLast" class="fieldDescription" style="margin-top: 0.5em;"></div>
+                    <div class="fieldDescription">Updates every 10 seconds while this page is open. The server checks once a minute.</div>
+                </div>
+            </div>
+        </div>
+        <script type="text/javascript">
+            (function () {
+                var pluginUniqueId = '3557d6e6-7b87-4995-b02d-bb10607d4e8d';
+                var page = document.querySelector('#RestartWhenIdleConfigPage');
+                var timer = null;
+
+                function pick(obj, name) {
+                    // The server's JSON casing differs between versions; accept either.
+                    var camel = name.charAt(0).toLowerCase() + name.slice(1);
+                    return obj[name] !== undefined ? obj[name] : obj[camel];
+                }
+
+                function loadStatus() {
+                    return ApiClient.getJSON(ApiClient.getUrl('RestartWhenIdle/Status')).then(function (status) {
+                        page.querySelector('#rwiServerTime').textContent =
+                            pick(status, 'ServerTime') + ' (' + pick(status, 'TimeZone') + ')';
+                        page.querySelector('#rwiReason').textContent = pick(status, 'Reason');
+                        var last = pick(status, 'LastAutoRestartUtc');
+                        page.querySelector('#rwiLast').textContent = last
+                            ? 'Last automatic restart: ' + new Date(last).toLocaleString()
+                            : 'It hasn’t restarted the server yet.';
+                    }).catch(function () {
+                        page.querySelector('#rwiReason').textContent = 'Could not load the status.';
+                    });
+                }
+
+                page.addEventListener('pageshow', function () {
+                    Dashboard.showLoadingMsg();
+                    ApiClient.getPluginConfiguration(pluginUniqueId).then(function (config) {
+                        page.querySelector('#rwiEnabled').checked = config.Enabled;
+                        page.querySelector('#rwiIdleMinutes').value = config.IdleMinutes;
+                        page.querySelector('#rwiOnlyInWindow').checked = config.OnlyInWindow;
+                        page.querySelector('#rwiWindowStart').value = config.WindowStart;
+                        page.querySelector('#rwiWindowEnd').value = config.WindowEnd;
+                    }).finally(function () {
+                        Dashboard.hideLoadingMsg();
+                    });
+                    loadStatus();
+                    clearInterval(timer);
+                    timer = setInterval(loadStatus, 10000);
+                });
+
+                page.addEventListener('pagehide', function () {
+                    clearInterval(timer);
+                    timer = null;
+                });
+
+                page.querySelector('#RestartWhenIdleConfigForm').addEventListener('submit', function (e) {
+                    e.preventDefault();
+                    Dashboard.showLoadingMsg();
+                    ApiClient.getPluginConfiguration(pluginUniqueId).then(function (config) {
+                        config.Enabled = page.querySelector('#rwiEnabled').checked;
+                        config.IdleMinutes = parseInt(page.querySelector('#rwiIdleMinutes').value, 10) || 0;
+                        config.OnlyInWindow = page.querySelector('#rwiOnlyInWindow').checked;
+                        config.WindowStart = page.querySelector('#rwiWindowStart').value || '02:00';
+                        config.WindowEnd = page.querySelector('#rwiWindowEnd').value || '06:00';
+                        return ApiClient.updatePluginConfiguration(pluginUniqueId, config);
+                    }).then(function (result) {
+                        Dashboard.processPluginConfigurationUpdateResult(result);
+                        loadStatus();
+                    }).catch(function () {
+                        Dashboard.hideLoadingMsg();
+                    });
+                    return false;
+                });
+            })();
+        </script>
+    </div>
+</body>
+</html>

@@ -4,6 +4,7 @@
 | --- | --- |
 | [Reidentify by TMDB ID](ReidentifyByTmdb/) | Re-runs Identify on each movie and series, once, using the TMDB ID already stored on the item. |
 | [Tidy Continue Watching](TidyContinueWatching/) | One Continue Watching entry per show (its Next Up episode), unaffected by switching devices. |
+| [Restart When Idle](RestartWhenIdle/) | Restarts the server for installed plugin updates once nobody is watching, optionally only in a time window. |
 
 ## Install
 

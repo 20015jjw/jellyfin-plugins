@@ -74,5 +74,14 @@
         "timestamp": "2026-11-30T02:54:46Z"
       }
     ]
+  },
+  {
+    "guid": "3557d6e6-7b87-4995-b02d-bb10607d4e8d",
+    "name": "Restart When Idle",
+    "description": "Restarts the server once a restart is waiting (such as installed plugin updates) and nobody is watching: nothing has played for a while, no scheduled task is running, and optionally only inside a restart window. Paused players don't count as watching.",
+    "overview": "Restart for plugin updates when nobody is watching",
+    "owner": "20015jjw",
+    "category": "General",
+    "versions": []
   }
 ]
