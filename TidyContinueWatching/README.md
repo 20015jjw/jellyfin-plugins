@@ -23,8 +23,9 @@ stale device catch up:
   played at least 15 seconds further, it's moved there, with a toast: *"Jumped to 3:18, where you got to
   on Chrome."* Starting over, seeking somewhere else, or a device that never played it is left alone.
 - **An episode you already finished:** if it's the one right before the show's Next Up, which has
-  progress, the device gets a toast (*"Friends S4E22 is at 12:34 on another device. Press Next ⏭ to jump
-  there."*) every time it starts or resumes that episode. The player's **Next** button, and the **Up Next**
+  progress, the device gets a dialog (*"Friends S4E22 is at 12:34 on another device. Press Next ⏭ (or
+  Shift+N) to jump there."*) every time it starts or resumes that episode. It's a dialog rather than a toast
+  because a toast covers the player's Next button; tap outside it or **Got It** to close it. The player's **Next** button, and the **Up Next**
   popup near the end, go to that episode, and it starts at the saved position rather than 0:00. (The web
   player already queues the following episodes when auto-play is on; the plugin queues it only when it
   isn't already next.)

@@ -362,13 +362,15 @@ public sealed class StaleEpisodeNudge : IHostedService
             session.Id,
             new MessageCommand
             {
+                // No timeout: the web client shows a dialog rather than a toast. A toast sits on top of the
+                // player's Next button for its few seconds; the dialog is centered and closes with a tap
+                // anywhere outside it.
                 Header = "You're further along",
                 Text = string.Format(
                     CultureInfo.InvariantCulture,
-                    "{0} is at {1} on another device. Press Next ⏭ to jump there.",
+                    "{0} is at {1} on another device. Press Next ⏭ (or Shift+N) to jump there.",
                     Describe(nextUp!),
                     FormatPosition(nextUpPosition)),
-                TimeoutMs = 10000,
             },
             CancellationToken.None).ConfigureAwait(false);
     }
