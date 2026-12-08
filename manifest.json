@@ -34,6 +34,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "1.2.3.0",
+        "changelog": "The 'you're further along' message is now a dialog instead of a toast, so it no longer covers the Next button. It also mentions Shift+N.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/20015jjw/jellyfin-plugins/releases/download/TidyContinueWatching-v1.2.3.0/tidy-continue-watching_1.2.3.0.zip",
+        "checksum": "b1a7169169e9d763fb1f8473e5b0a512",
+        "timestamp": "2026-12-08T11:04:08Z"
+      },
+      {
         "version": "1.2.2.0",
         "changelog": "The next-episode toast now shows every time you resume a stale episode, not just the first time. The next episode is only queued when the player hasn't queued it already. Skipped checks log their reason.",
         "targetAbi": "12.4.0.0",
