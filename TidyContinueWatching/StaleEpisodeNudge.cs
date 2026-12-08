@@ -32,6 +32,8 @@ namespace Jellyfin.Plugin.TidyContinueWatching;
 public sealed class StaleEpisodeNudge : IHostedService
 {
     private static readonly TimeSpan _recheckInterval = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan _notConnectedRecheck = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan _notConnectedGiveUp = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan _seekWindow = TimeSpan.FromHours(6);
 
 
@@ -43,6 +45,7 @@ public sealed class StaleEpisodeNudge : IHostedService
     // (session, episode) pairs already nudged, and when each was last looked at.
     private readonly ConcurrentDictionary<(string SessionId, Guid ItemId), DateTime> _nudged = new();
     private readonly ConcurrentDictionary<(string SessionId, Guid ItemId), DateTime> _lastChecked = new();
+    private readonly ConcurrentDictionary<(string SessionId, Guid ItemId), DateTime> _notConnectedSince = new();
 
     // Per session: the queued episode to move to its saved position when it starts.
     private readonly ConcurrentDictionary<string, PendingSeek> _pendingSeeks = new(StringComparer.Ordinal);
@@ -88,13 +91,13 @@ public sealed class StaleEpisodeNudge : IHostedService
 
     private void OnPlaybackStart(object? sender, PlaybackProgressEventArgs e)
     {
-        CatchUpIfBehind(e);
+        CatchUpIfBehind(e, isStart: true);
         Dispatch(e, isStart: true);
     }
 
     private void OnPlaybackProgress(object? sender, PlaybackProgressEventArgs e)
     {
-        CatchUpIfBehind(e);
+        CatchUpIfBehind(e, isStart: false);
         Dispatch(e, isStart: false);
     }
 
@@ -110,7 +113,7 @@ public sealed class StaleEpisodeNudge : IHostedService
     /// Same video, different device: if this device is resuming from its own old spot while another device
     /// has since played further, move it there.
     /// </summary>
-    private void CatchUpIfBehind(PlaybackProgressEventArgs e)
+    private void CatchUpIfBehind(PlaybackProgressEventArgs e, bool isStart)
     {
         if (e.Session is not { } session
             || e.Item is not Video video
@@ -122,29 +125,34 @@ public sealed class StaleEpisodeNudge : IHostedService
 
         // Synchronous and in memory, so reports are taken in the order they arrive.
         var aboutToBeMoved = _pendingSeeks.TryGetValue(session.Id, out var pending) && pending.ItemIds.Contains(video.Id);
-        var catchUp = _tracker.Observe(
+        var decision = _tracker.Observe(
             e.Users[0].Id,
             PrimaryId(video),
             DeviceKey(session),
             session.DeviceName ?? session.Client ?? "another device",
             position,
             e.IsPaused,
-            canCatchUp: session.SupportsMediaControl && !aboutToBeMoved,
+            isStart,
+            canControl: session.SupportsMediaControl,
+            skip: aboutToBeMoved,
             DateTime.UtcNow);
 
-        if (catchUp is null)
+        if (decision.Notable)
+        {
+            _logger.LogInformation(
+                "Tidy Continue Watching: {Device} ({Client}) {Action} {Item} at {Position}: {Reason}",
+                session.DeviceName,
+                session.Client,
+                isStart ? "started" : "is playing",
+                Describe(video),
+                FormatPosition(position),
+                decision.Reason);
+        }
+
+        if (decision.CatchUp is not { } catchUp)
         {
             return;
         }
-
-        _logger.LogInformation(
-            "Tidy Continue Watching: {Device} ({Client}) resumed {Item} at {From}, but {Other} got to {To}; moving it there",
-            session.DeviceName,
-            session.Client,
-            Describe(video),
-            FormatPosition(position),
-            catchUp.FromDevice,
-            FormatPosition(catchUp.PositionTicks));
 
         _ = Task.Run(async () =>
         {
@@ -257,13 +265,35 @@ public sealed class StaleEpisodeNudge : IHostedService
 
         if (!session.SupportsMediaControl)
         {
-            _logger.LogInformation(
-                "Tidy Continue Watching: {Device} ({Client}) resumed finished {Episode}, but it can't be remote-controlled",
-                session.DeviceName,
-                session.Client,
-                Describe(episode));
+            // Typically a browser tab that was off screen and is still reconnecting: look again in a few
+            // seconds, for up to a minute. A player that never connects (some native apps) is then left alone.
+            var since = _notConnectedSince.GetOrAdd(key, now);
+            if (now - since > _notConnectedGiveUp)
+            {
+                _nudged[key] = now;
+                _notConnectedSince.TryRemove(key, out _);
+                _logger.LogInformation(
+                    "Tidy Continue Watching: {Device} ({Client}) never became remote-controllable while playing finished {Episode}; giving up",
+                    session.DeviceName,
+                    session.Client,
+                    Describe(episode));
+                return;
+            }
+
+            _lastChecked[key] = now - _recheckInterval + _notConnectedRecheck;
+            if (since == now)
+            {
+                _logger.LogInformation(
+                    "Tidy Continue Watching: {Device} ({Client}) resumed finished {Episode}, but it can't be remote-controlled yet (not connected); will keep trying",
+                    session.DeviceName,
+                    session.Client,
+                    Describe(episode));
+            }
+
             return;
         }
+
+        _notConnectedSince.TryRemove(key, out _);
 
         _nudged[key] = now;
         Prune(_nudged, now - TimeSpan.FromDays(1));

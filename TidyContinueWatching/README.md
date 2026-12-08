@@ -28,7 +28,12 @@ stale device catch up:
   the end, go there, and it starts at the saved position rather than 0:00.
 
 Each is offered once. Only players that accept remote control are moved (the web client does; native
-apps vary). The plugin's memory of positions starts empty after a server restart.
+apps vary). A browser tab that was off screen (Safari on iPad, for one) needs a few seconds to reconnect
+before it can be controlled, so the plugin keeps trying for up to a minute after you resume. The plugin's
+memory of positions starts empty after a server restart.
+
+Each time a player starts or resumes, the server log gets one `Tidy Continue Watching:` line saying
+whether it was moved and why.
 
 It changes what the server returns for Continue Watching, so it works the same in the web
 client, the TV apps and the mobile apps. Nothing in the database is changed: disable or

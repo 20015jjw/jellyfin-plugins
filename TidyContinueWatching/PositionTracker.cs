@@ -23,7 +23,8 @@ public sealed class PositionTracker
 
     /// <summary>
     /// How close to its own last spot a device must resume to count as continuing. Anything further away
-    /// is a deliberate choice ("play from beginning", a seek) and is left alone.
+    /// is a deliberate choice ("play from beginning", a seek) and is left alone. This is also how long a
+    /// catch-up waits for a player that can't be remote-controlled yet.
     /// </summary>
     public static readonly long ContinuingTicks = TimeSpan.FromSeconds(60).Ticks;
 
@@ -32,6 +33,11 @@ public sealed class PositionTracker
     private readonly object _lock = new();
     private readonly Dictionary<(Guid User, Guid Item), Report> _latest = new();
     private readonly Dictionary<(Guid User, Guid Item, string Device), Report> _byDevice = new();
+
+    // Devices whose next unpaused report is a resume (they were paused), and catch-ups held back until the
+    // player can be remote-controlled.
+    private readonly HashSet<(Guid User, Guid Item, string Device)> _resuming = new();
+    private readonly HashSet<(Guid User, Guid Item, string Device)> _waiting = new();
     private DateTime _lastPrune = DateTime.MinValue;
 
     /// <summary>
@@ -42,51 +48,86 @@ public sealed class PositionTracker
     /// <param name="deviceId">The reporting device.</param>
     /// <param name="deviceName">The reporting device's name, for the toast on other devices.</param>
     /// <param name="positionTicks">The reported position.</param>
-    /// <param name="isPaused">Whether the player is paused. Paused reports are ignored.</param>
-    /// <param name="canCatchUp">Whether a catch-up may be returned (the device takes remote control, and
-    /// nothing else is about to move it).</param>
+    /// <param name="isPaused">Whether the player is paused. Paused reports don't count as playing.</param>
+    /// <param name="isStart">Whether this is the start of playback.</param>
+    /// <param name="canControl">Whether the player takes remote control right now. If not, a catch-up is
+    /// held back and tried again on the next reports.</param>
+    /// <param name="skip">Whether something else is about to move this player; record the report only.</param>
     /// <param name="now">The current time.</param>
-    /// <returns>Where to move the device, or null.</returns>
-    public CatchUp? Observe(
+    /// <returns>What to do, and why.</returns>
+    public Decision Observe(
         Guid userId,
         Guid itemId,
         string deviceId,
         string deviceName,
         long positionTicks,
         bool isPaused,
-        bool canCatchUp,
+        bool isStart,
+        bool canControl,
+        bool skip,
         DateTime now)
     {
-        if (isPaused)
-        {
-            return null;
-        }
-
+        var key = (userId, itemId, deviceId);
         lock (_lock)
         {
-            _latest.TryGetValue((userId, itemId), out var latest);
-            _byDevice.TryGetValue((userId, itemId, deviceId), out var own);
+            if (isPaused)
+            {
+                _resuming.Add(key);
+                return Decision.Quiet;
+            }
 
+            var isResume = _resuming.Remove(key) || isStart;
+            _latest.TryGetValue((userId, itemId), out var latest);
+            _byDevice.TryGetValue(key, out var own);
+
+            string reason;
             CatchUp? result = null;
-            if (canCatchUp
-                && latest is { Completed: false }
-                && own is not null
-                && latest.DeviceId != deviceId
-                && latest.At > own.At
-                && Math.Abs(positionTicks - own.PositionTicks) <= ContinuingTicks
-                && latest.PositionTicks - positionTicks >= ThresholdTicks)
+            if (skip)
+            {
+                reason = "another move is already lined up for this player";
+            }
+            else if (own is null)
+            {
+                reason = "this device hasn't played it before";
+            }
+            else if (latest is null || latest.DeviceId == deviceId || latest.At <= own.At)
+            {
+                reason = "no other device has played it since";
+            }
+            else if (latest.Completed)
+            {
+                reason = latest.DeviceName + " finished it";
+            }
+            else if (Math.Abs(positionTicks - own.PositionTicks) > ContinuingTicks)
+            {
+                reason = "it isn't continuing from its own last spot (a deliberate start or seek)";
+            }
+            else if (latest.PositionTicks - positionTicks < ThresholdTicks)
+            {
+                reason = "the gap to " + latest.DeviceName + " is under 15 seconds";
+            }
+            else if (!canControl)
+            {
+                // Don't record it: keep the old spot so the next reports can still catch up once the player
+                // reconnects. Say so only the first time.
+                var first = _waiting.Add(key);
+                return new Decision(null, first, "it can't be remote-controlled yet (not connected); will keep trying");
+            }
+            else
             {
                 result = new CatchUp(latest.PositionTicks, latest.DeviceName);
+                reason = "moving it to where " + latest.DeviceName + " got to";
 
-                // Record it as already moved, so it's offered once.
+                // Record it as already moved, so it's done once.
                 positionTicks = latest.PositionTicks;
             }
 
+            var waited = _waiting.Remove(key);
             var report = new Report(deviceId, deviceName, positionTicks, now, Completed: false);
             _latest[(userId, itemId)] = report;
-            _byDevice[(userId, itemId, deviceId)] = report;
+            _byDevice[key] = report;
             PruneIfDue(now);
-            return result;
+            return new Decision(result, isResume || result is not null || waited, reason);
         }
     }
 
@@ -101,10 +142,12 @@ public sealed class PositionTracker
     {
         lock (_lock)
         {
-            var name = _byDevice.TryGetValue((userId, itemId, deviceId), out var own) ? own.DeviceName : deviceId;
+            var key = (userId, itemId, deviceId);
+            var name = _byDevice.TryGetValue(key, out var own) ? own.DeviceName : deviceId;
             var report = new Report(deviceId, name, 0, now, Completed: true);
             _latest[(userId, itemId)] = report;
-            _byDevice[(userId, itemId, deviceId)] = report;
+            _byDevice[key] = report;
+            _waiting.Remove(key);
         }
     }
 
@@ -124,6 +167,8 @@ public sealed class PositionTracker
         foreach (var key in _byDevice.Where(kv => now - kv.Value.At > _forgetAfter).Select(kv => kv.Key).ToList())
         {
             _byDevice.Remove(key);
+            _resuming.Remove(key);
+            _waiting.Remove(key);
         }
     }
 
@@ -133,6 +178,21 @@ public sealed class PositionTracker
     /// <param name="PositionTicks">The position to move to.</param>
     /// <param name="FromDevice">The name of the device that played that far.</param>
     public sealed record CatchUp(long PositionTicks, string FromDevice);
+
+    /// <summary>
+    /// The outcome of a report.
+    /// </summary>
+    /// <param name="CatchUp">Where to move the device, or null.</param>
+    /// <param name="Notable">Whether it's worth logging: the device started or resumed, was moved, or is
+    /// waiting to be.</param>
+    /// <param name="Reason">Why it was or wasn't moved.</param>
+    public sealed record Decision(CatchUp? CatchUp, bool Notable, string Reason)
+    {
+        /// <summary>
+        /// Gets the outcome of a report with nothing to say.
+        /// </summary>
+        public static Decision Quiet { get; } = new(null, false, string.Empty);
+    }
 
     private sealed record Report(string DeviceId, string DeviceName, long PositionTicks, DateTime At, bool Completed);
 }
