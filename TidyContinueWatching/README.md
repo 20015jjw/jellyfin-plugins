@@ -24,10 +24,12 @@ stale device catch up:
   on Chrome."* Starting over, seeking somewhere else, or a device that never played it is left alone.
 - **An episode you already finished:** if it's the one right before the show's Next Up, which has
   progress, the device gets a toast (*"Friends S4E22 is at 12:34 on another device. Press Next ⏭ to jump
-  there."*) and that episode is queued next. The player's **Next** button, and the **Up Next** popup near
-  the end, go there, and it starts at the saved position rather than 0:00.
+  there."*) every time it starts or resumes that episode. The player's **Next** button, and the **Up Next**
+  popup near the end, go to that episode, and it starts at the saved position rather than 0:00. (The web
+  player already queues the following episodes when auto-play is on; the plugin queues it only when it
+  isn't already next.)
 
-Each is offered once. Only players that accept remote control are moved (the web client does; native
+The same-episode jump happens once per resume. Only players that accept remote control are moved (the web client does; native
 apps vary). A browser tab that was off screen (Safari on iPad, for one) needs a few seconds to reconnect
 before it can be controlled, so the plugin keeps trying for up to a minute after you resume. The plugin's
 memory of positions starts empty after a server restart.

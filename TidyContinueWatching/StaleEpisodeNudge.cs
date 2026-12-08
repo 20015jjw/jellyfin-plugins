@@ -31,7 +31,6 @@ namespace Jellyfin.Plugin.TidyContinueWatching;
 /// </summary>
 public sealed class StaleEpisodeNudge : IHostedService
 {
-    private static readonly TimeSpan _recheckInterval = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan _notConnectedRecheck = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan _notConnectedGiveUp = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan _seekWindow = TimeSpan.FromHours(6);
@@ -43,9 +42,14 @@ public sealed class StaleEpisodeNudge : IHostedService
     private readonly ILogger<StaleEpisodeNudge> _logger;
 
     // (session, episode) pairs already nudged, and when each was last looked at.
-    private readonly ConcurrentDictionary<(string SessionId, Guid ItemId), DateTime> _nudged = new();
+    // Per (session, episode): first heard of, last paused, last looked at, and waiting for remote control
+    // (until when). Per (session, next episode): queued.
+    private readonly ConcurrentDictionary<(string SessionId, Guid ItemId), DateTime> _seen = new();
+    private readonly ConcurrentDictionary<(string SessionId, Guid ItemId), DateTime> _paused = new();
     private readonly ConcurrentDictionary<(string SessionId, Guid ItemId), DateTime> _lastChecked = new();
-    private readonly ConcurrentDictionary<(string SessionId, Guid ItemId), DateTime> _notConnectedSince = new();
+    private readonly ConcurrentDictionary<(string SessionId, Guid ItemId), DateTime> _waitingForControl = new();
+    private readonly ConcurrentDictionary<(string SessionId, Guid ItemId), DateTime> _queued = new();
+    private DateTime _lastPrune = DateTime.MinValue;
 
     // Per session: the queued episode to move to its saved position when it starts.
     private readonly ConcurrentDictionary<string, PendingSeek> _pendingSeeks = new(StringComparer.Ordinal);
@@ -222,15 +226,40 @@ public sealed class StaleEpisodeNudge : IHostedService
             return;
         }
 
+        var key = (session.Id, episode.Id);
+        var now = DateTime.UtcNow;
+        PruneIfDue(now);
+
         if (e.IsPaused)
+        {
+            // The next unpaused report is a resume.
+            _paused[key] = now;
+            _seen.TryAdd(key, now);
+            return;
+        }
+
+        // Look only when the player starts or resumes this episode (or when the plugin first hears of it),
+        // plus a retry every few seconds while waiting for a player to reconnect.
+        var firstSeen = _seen.TryAdd(key, now);
+        var resumed = isStart | _paused.TryRemove(key, out _) | firstSeen;
+        var waiting = _waitingForControl.TryGetValue(key, out var waitingUntil);
+        if (waiting && now > waitingUntil)
+        {
+            _waitingForControl.TryRemove(key, out _);
+            _logger.LogInformation(
+                "Tidy Continue Watching: {Device} ({Client}) never became remote-controllable while playing finished {Episode}; giving up",
+                session.DeviceName,
+                session.Client,
+                Describe(episode));
+            waiting = false;
+        }
+
+        if (!resumed && !waiting)
         {
             return;
         }
 
-        var key = (session.Id, episode.Id);
-        var now = DateTime.UtcNow;
-        if (_nudged.ContainsKey(key)
-            || (_lastChecked.TryGetValue(key, out var last) && now - last < _recheckInterval))
+        if (!resumed && _lastChecked.TryGetValue(key, out var last) && now - last < _notConnectedRecheck)
         {
             return;
         }
@@ -240,48 +269,52 @@ public sealed class StaleEpisodeNudge : IHostedService
         // Cheap test first: only an episode that's already finished can be a stale one.
         if (_userDataManager.GetUserData(user, episode) is not { Played: true })
         {
+            _waitingForControl.TryRemove(key, out _);
             return;
         }
 
         var series = episode.Series;
         var nextUp = series is null ? null : GetNextUp(user, series.Id);
-        if (series is null || nextUp is null || SameEpisode(nextUp, episode))
+        string? skip = null;
+        long nextUpPosition = 0;
+        if (series is null || nextUp is null)
         {
-            return;
+            skip = "the show has no Next Up episode";
+        }
+        else if (SameEpisode(nextUp, episode))
+        {
+            skip = "it is the show's Next Up itself";
+        }
+        else if ((nextUpPosition = GetSavedPosition(user, nextUp)) <= 0)
+        {
+            skip = "Next Up " + Describe(nextUp) + " has no saved position";
+        }
+        else if (!IsImmediatelyBefore(series, user, episode, nextUp))
+        {
+            skip = "it isn't the episode right before Next Up " + Describe(nextUp);
         }
 
-        var nextUpPosition = GetSavedPosition(user, nextUp);
-        if (nextUpPosition <= 0)
+        if (skip is not null)
         {
-            _logger.LogDebug("Tidy Continue Watching: {Episode} is finished but Next Up {NextUp} has no progress", Describe(episode), Describe(nextUp));
-            return;
-        }
+            _waitingForControl.TryRemove(key, out _);
+            if (resumed)
+            {
+                _logger.LogInformation(
+                    "Tidy Continue Watching: {Device} ({Client}) resumed finished {Episode}; not offering anything: {Reason}",
+                    session.DeviceName,
+                    session.Client,
+                    Describe(episode),
+                    skip);
+            }
 
-        if (!IsImmediatelyBefore(series, user, episode, nextUp))
-        {
-            _logger.LogDebug("Tidy Continue Watching: {Episode} is not the episode right before Next Up {NextUp}; leaving it alone", Describe(episode), Describe(nextUp));
             return;
         }
 
         if (!session.SupportsMediaControl)
         {
-            // Typically a browser tab that was off screen and is still reconnecting: look again in a few
+            // Typically a browser tab that was off screen and is still reconnecting: look again every few
             // seconds, for up to a minute. A player that never connects (some native apps) is then left alone.
-            var since = _notConnectedSince.GetOrAdd(key, now);
-            if (now - since > _notConnectedGiveUp)
-            {
-                _nudged[key] = now;
-                _notConnectedSince.TryRemove(key, out _);
-                _logger.LogInformation(
-                    "Tidy Continue Watching: {Device} ({Client}) never became remote-controllable while playing finished {Episode}; giving up",
-                    session.DeviceName,
-                    session.Client,
-                    Describe(episode));
-                return;
-            }
-
-            _lastChecked[key] = now - _recheckInterval + _notConnectedRecheck;
-            if (since == now)
+            if (_waitingForControl.TryAdd(key, now + _notConnectedGiveUp))
             {
                 _logger.LogInformation(
                     "Tidy Continue Watching: {Device} ({Client}) resumed finished {Episode}, but it can't be remote-controlled yet (not connected); will keep trying",
@@ -293,21 +326,36 @@ public sealed class StaleEpisodeNudge : IHostedService
             return;
         }
 
-        _notConnectedSince.TryRemove(key, out _);
+        _waitingForControl.TryRemove(key, out _);
+        _pendingSeeks[session.Id] = new PendingSeek(VersionIds(nextUp!), nextUpPosition, now + _seekWindow);
 
-        _nudged[key] = now;
-        Prune(_nudged, now - TimeSpan.FromDays(1));
-        Prune(_lastChecked, now - TimeSpan.FromHours(1));
-
-        _pendingSeeks[session.Id] = new PendingSeek(VersionIds(nextUp), nextUpPosition, now + _seekWindow);
+        // The web player queues the following episodes itself when auto-play is on; only queue it when
+        // it isn't already next, and only once per player.
+        var alreadyNext = IsNextInQueue(session, episode, nextUp!);
+        var queue = !alreadyNext && _queued.TryAdd((session.Id, PrimaryId(nextUp!)), now);
 
         _logger.LogInformation(
-            "Tidy Continue Watching: {Device} ({Client}) resumed finished {Episode}; offering {NextUp} at {Position}",
+            "Tidy Continue Watching: {Device} ({Client}) resumed finished {Episode}; offering {NextUp} at {Position} ({Queue})",
             session.DeviceName,
             session.Client,
             Describe(episode),
-            Describe(nextUp),
-            FormatPosition(nextUpPosition));
+            Describe(nextUp!),
+            FormatPosition(nextUpPosition),
+            alreadyNext ? "already next in its queue" : queue ? "queued next" : "queued earlier");
+
+        if (queue)
+        {
+            await _sessionManager.SendPlayCommand(
+                null!,
+                session.Id,
+                new PlayRequest
+                {
+                    ItemIds = [nextUp!.Id],
+                    PlayCommand = PlayCommand.PlayNext,
+                    ControllingUserId = user.Id,
+                },
+                CancellationToken.None).ConfigureAwait(false);
+        }
 
         await _sessionManager.SendMessageCommand(
             null!,
@@ -318,22 +366,47 @@ public sealed class StaleEpisodeNudge : IHostedService
                 Text = string.Format(
                     CultureInfo.InvariantCulture,
                     "{0} is at {1} on another device. Press Next ⏭ to jump there.",
-                    Describe(nextUp),
+                    Describe(nextUp!),
                     FormatPosition(nextUpPosition)),
                 TimeoutMs = 10000,
             },
             CancellationToken.None).ConfigureAwait(false);
+    }
 
-        await _sessionManager.SendPlayCommand(
-            null!,
-            session.Id,
-            new PlayRequest
+    private static bool IsNextInQueue(SessionInfo session, Episode current, BaseItem nextUp)
+    {
+        var queue = session.NowPlayingQueue;
+        if (queue is not { Count: > 1 })
+        {
+            return false;
+        }
+
+        var currentIds = VersionIds(current);
+        var nextIds = VersionIds(nextUp);
+        for (var i = 0; i < queue.Count - 1; i++)
+        {
+            if (currentIds.Contains(queue[i].Id))
             {
-                ItemIds = [nextUp.Id],
-                PlayCommand = PlayCommand.PlayNext,
-                ControllingUserId = user.Id,
-            },
-            CancellationToken.None).ConfigureAwait(false);
+                return nextIds.Contains(queue[i + 1].Id);
+            }
+        }
+
+        return false;
+    }
+
+    private void PruneIfDue(DateTime now)
+    {
+        if (now - _lastPrune < TimeSpan.FromHours(1))
+        {
+            return;
+        }
+
+        _lastPrune = now;
+        var cutoff = now - TimeSpan.FromDays(1);
+        Prune(_seen, cutoff);
+        Prune(_paused, cutoff);
+        Prune(_lastChecked, cutoff);
+        Prune(_queued, now - _seekWindow);
     }
 
     private async Task HandlePendingSeekAsync(
