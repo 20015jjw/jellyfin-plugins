@@ -30,7 +30,7 @@ public class Plugin : BasePlugin<PluginConfiguration>
 
     /// <inheritdoc />
     public override string Description =>
-        "Shows one Continue Watching entry per show (its Next Up episode), hides movies already marked played, and offers a jump forward when a device resumes an episode finished elsewhere.";
+        "Shows one Continue Watching entry per show (its Next Up episode), hides movies already marked played, and helps a device left behind on another device catch up.";
 
     /// <inheritdoc />
     public override Guid Id => Guid.Parse("9f55c839-0faf-436e-b4f2-b81e13fccc85");

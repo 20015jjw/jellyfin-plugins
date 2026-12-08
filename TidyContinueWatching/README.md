@@ -14,16 +14,21 @@ Cleans up the **Continue Watching** row:
 
 ### Picking up where another device left off
 
-If a device resumes an episode you've already finished, and it's the episode right before the show's
-Next Up which has saved progress (typically a tab left open on another device), the plugin:
+Players keep reporting their position while paused (the web client every 10 seconds), so a tab left
+paused on one device keeps overwriting the newer position from the device you actually watched on. The
+plugin remembers where each device last *played* each video (paused reports don't count) and helps the
+stale device catch up:
 
-1. shows a toast on that device: *"Friends S4E22 is at 12:34 on another device. Press Next ⏭ to jump there."*
-2. queues that episode next, so the player's **Next** button, and the **Up Next** popup near the end of
-   the current episode, go there; and
-3. moves it to the saved position once it starts (a queued episode would otherwise start from 0:00).
+- **Same episode or movie:** if a device resumes from its own old spot while another device has since
+  played at least 15 seconds further, it's moved there, with a toast: *"Jumped to 3:18, where you got to
+  on Chrome."* Starting over, seeking somewhere else, or a device that never played it is left alone.
+- **An episode you already finished:** if it's the one right before the show's Next Up, which has
+  progress, the device gets a toast (*"Friends S4E22 is at 12:34 on another device. Press Next ⏭ to jump
+  there."*) and that episode is queued next. The player's **Next** button, and the **Up Next** popup near
+  the end, go there, and it starts at the saved position rather than 0:00.
 
-Nothing changes if you ignore it. It's offered once per episode per device, and only to players that
-accept remote control (the web client does; native apps vary).
+Each is offered once. Only players that accept remote control are moved (the web client does; native
+apps vary). The plugin's memory of positions starts empty after a server restart.
 
 It changes what the server returns for Continue Watching, so it works the same in the web
 client, the TV apps and the mobile apps. Nothing in the database is changed: disable or

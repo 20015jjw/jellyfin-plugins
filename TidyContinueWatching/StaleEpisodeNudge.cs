@@ -20,18 +20,20 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.TidyContinueWatching;
 
 /// <summary>
-/// Notices when a device resumes an episode you already finished (typically a tab left open on another
-/// device) while the next episode has progress, and offers the way forward: a toast on that device, the next
-/// episode queued so the player's Next button (and its Up Next popup) goes there, and a seek to the saved
-/// position once that episode starts.
+/// Helps a device that was left behind on another device (typically a paused tab) catch up:
+/// <list type="bullet">
+/// <item>Resuming a video from its own old spot while another device has since played further moves it
+/// there, with a toast saying so.</item>
+/// <item>Resuming an episode you already finished, while the next episode has progress, shows a toast,
+/// queues the next episode so the player's Next button (and its Up Next popup) goes there, and moves it to
+/// the saved position once it starts.</item>
+/// </list>
 /// </summary>
 public sealed class StaleEpisodeNudge : IHostedService
 {
     private static readonly TimeSpan _recheckInterval = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan _seekWindow = TimeSpan.FromHours(6);
 
-    // A queued episode that starts this far before its saved position gets moved there.
-    private static readonly long _seekToleranceTicks = TimeSpan.FromSeconds(30).Ticks;
 
     private readonly ISessionManager _sessionManager;
     private readonly IUserDataManager _userDataManager;
@@ -44,6 +46,8 @@ public sealed class StaleEpisodeNudge : IHostedService
 
     // Per session: the queued episode to move to its saved position when it starts.
     private readonly ConcurrentDictionary<string, PendingSeek> _pendingSeeks = new(StringComparer.Ordinal);
+
+    private readonly PositionTracker _tracker = new();
 
     /// <summary>
     /// Initializes a new instance of the <see cref="StaleEpisodeNudge"/> class.
@@ -69,6 +73,7 @@ public sealed class StaleEpisodeNudge : IHostedService
     {
         _sessionManager.PlaybackStart += OnPlaybackStart;
         _sessionManager.PlaybackProgress += OnPlaybackProgress;
+        _sessionManager.PlaybackStopped += OnPlaybackStopped;
         return Task.CompletedTask;
     }
 
@@ -77,12 +82,104 @@ public sealed class StaleEpisodeNudge : IHostedService
     {
         _sessionManager.PlaybackStart -= OnPlaybackStart;
         _sessionManager.PlaybackProgress -= OnPlaybackProgress;
+        _sessionManager.PlaybackStopped -= OnPlaybackStopped;
         return Task.CompletedTask;
     }
 
-    private void OnPlaybackStart(object? sender, PlaybackProgressEventArgs e) => Dispatch(e, isStart: true);
+    private void OnPlaybackStart(object? sender, PlaybackProgressEventArgs e)
+    {
+        CatchUpIfBehind(e);
+        Dispatch(e, isStart: true);
+    }
 
-    private void OnPlaybackProgress(object? sender, PlaybackProgressEventArgs e) => Dispatch(e, isStart: false);
+    private void OnPlaybackProgress(object? sender, PlaybackProgressEventArgs e)
+    {
+        CatchUpIfBehind(e);
+        Dispatch(e, isStart: false);
+    }
+
+    private void OnPlaybackStopped(object? sender, PlaybackStopEventArgs e)
+    {
+        if (e.PlayedToCompletion && e.Session is not null && e.Item is Video video && e.Users is { Count: > 0 })
+        {
+            _tracker.MarkCompleted(e.Users[0].Id, PrimaryId(video), DeviceKey(e.Session), DateTime.UtcNow);
+        }
+    }
+
+    /// <summary>
+    /// Same video, different device: if this device is resuming from its own old spot while another device
+    /// has since played further, move it there.
+    /// </summary>
+    private void CatchUpIfBehind(PlaybackProgressEventArgs e)
+    {
+        if (e.Session is not { } session
+            || e.Item is not Video video
+            || e.Users is not { Count: > 0 }
+            || e.PlaybackPositionTicks is not { } position)
+        {
+            return;
+        }
+
+        // Synchronous and in memory, so reports are taken in the order they arrive.
+        var aboutToBeMoved = _pendingSeeks.TryGetValue(session.Id, out var pending) && pending.ItemIds.Contains(video.Id);
+        var catchUp = _tracker.Observe(
+            e.Users[0].Id,
+            PrimaryId(video),
+            DeviceKey(session),
+            session.DeviceName ?? session.Client ?? "another device",
+            position,
+            e.IsPaused,
+            canCatchUp: session.SupportsMediaControl && !aboutToBeMoved,
+            DateTime.UtcNow);
+
+        if (catchUp is null)
+        {
+            return;
+        }
+
+        _logger.LogInformation(
+            "Tidy Continue Watching: {Device} ({Client}) resumed {Item} at {From}, but {Other} got to {To}; moving it there",
+            session.DeviceName,
+            session.Client,
+            Describe(video),
+            FormatPosition(position),
+            catchUp.FromDevice,
+            FormatPosition(catchUp.PositionTicks));
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await _sessionManager.SendPlaystateCommand(
+                    null!,
+                    session.Id,
+                    new PlaystateRequest { Command = PlaystateCommand.Seek, SeekPositionTicks = catchUp.PositionTicks },
+                    CancellationToken.None).ConfigureAwait(false);
+
+                await _sessionManager.SendMessageCommand(
+                    null!,
+                    session.Id,
+                    new MessageCommand
+                    {
+                        Header = "Picked up where you left off",
+                        Text = string.Format(
+                            CultureInfo.InvariantCulture,
+                            "Jumped to {0}, where you got to on {1}.",
+                            FormatPosition(catchUp.PositionTicks),
+                            catchUp.FromDevice),
+                        TimeoutMs = 10000,
+                    },
+                    CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Tidy Continue Watching: could not move {Device} forward in {Item}", session.DeviceName, Describe(video));
+            }
+        });
+    }
+
+    private static string DeviceKey(SessionInfo session) =>
+        string.IsNullOrEmpty(session.DeviceId) ? session.Id : session.DeviceId;
 
     private void Dispatch(PlaybackProgressEventArgs e, bool isStart)
     {
@@ -239,7 +336,7 @@ public sealed class StaleEpisodeNudge : IHostedService
         // Wait for a progress report: by then the player is ready to take a seek.
         _pendingSeeks.TryRemove(session.Id, out _);
         var position = e.PlaybackPositionTicks ?? 0;
-        if (position >= pending.PositionTicks - _seekToleranceTicks)
+        if (position >= pending.PositionTicks - PositionTracker.ThresholdTicks)
         {
             return; // already there, or past it
         }
