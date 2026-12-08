@@ -34,6 +34,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "1.2.2.0",
+        "changelog": "The next-episode toast now shows every time you resume a stale episode, not just the first time. The next episode is only queued when the player hasn't queued it already. Skipped checks log their reason.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/20015jjw/jellyfin-plugins/releases/download/TidyContinueWatching-v1.2.2.0/tidy-continue-watching_1.2.2.0.zip",
+        "checksum": "792a90081ba99cb94f5ac78186060cb5",
+        "timestamp": "2026-12-08T10:47:19Z"
+      },
+      {
         "version": "1.2.1.0",
         "changelog": "Catching up a device now waits up to a minute for a player that's still reconnecting (an iPad tab that was off screen). Each start or resume logs whether the player was moved and why.",
         "targetAbi": "12.4.0.0",
