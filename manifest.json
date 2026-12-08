@@ -82,6 +82,15 @@
     "overview": "Restart for plugin updates when nobody is watching",
     "owner": "20015jjw",
     "category": "General",
-    "versions": []
+    "versions": [
+      {
+        "version": "1.0.0.0",
+        "changelog": "First release: restarts the server for installed plugin updates once nobody is watching, optionally only within a time window.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/20015jjw/jellyfin-plugins/releases/download/RestartWhenIdle-v1.0.0.0/restart-when-idle_1.0.0.0.zip",
+        "checksum": "79a16270b8e29687f5d1c1fb4e38ab10",
+        "timestamp": "2026-12-08T09:50:52Z"
+      }
+    ]
   }
 ]
