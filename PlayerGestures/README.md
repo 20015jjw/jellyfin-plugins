@@ -65,7 +65,7 @@ web client's files directly, the tag isn't added.
 
 ## Troubleshooting
 
-Add `?pgdebug=1` to the address (for example `https://your-server/web/?pgdebug=1`) to show a small panel
+Add `?pgdebug=1` anywhere in the address (for example `https://your-server/web/#/home?pgdebug=1`) to show a small panel
 listing the last touches and what the script made of them: where each one landed, whether it became a
 tap, swipe or hold, and whether the browser cancelled it. It stays on in that browser until you open
 `?pgdebug=0`.

@@ -46,12 +46,26 @@
     ].join(',');
     const SETTINGS_MENU_IDS = ['aspectratio', 'playbackrate', 'quality', 'repeatmode', 'suboffset', 'stats'];
 
-    const debugOn = /[?&]pgdebug=1/.test(location.search) || localStorage.getItem('playerGesturesDebug') === '1';
-    if (/[?&]pgdebug=1/.test(location.search)) {
-        localStorage.setItem('playerGesturesDebug', '1');
-    } else if (/[?&]pgdebug=0/.test(location.search)) {
-        localStorage.removeItem('playerGesturesDebug');
+    // Anywhere in the address: Jellyfin's addresses end in #/page?…, so people add it after the #, and
+    // changing only that part doesn't reload the page, hence the hashchange check too.
+    let debugOn = false;
+    function readDebugFlag() {
+        const flag = /[?&#]pgdebug=([01])/.exec(location.href);
+        if (flag && flag[1] === '1') {
+            localStorage.setItem('playerGesturesDebug', '1');
+        } else if (flag) {
+            localStorage.removeItem('playerGesturesDebug');
+            if (debugPanel) {
+                debugPanel.remove();
+            }
+        }
+        const was = debugOn;
+        debugOn = localStorage.getItem('playerGesturesDebug') === '1';
+        if (debugOn && !was) {
+            debug('debug panel on');
+        }
     }
+    window.addEventListener('hashchange', readDebugFlag);
     const log = (...args) => {
         console.info('[Player Gestures]', ...args);
         debug(args.map(String).join(' '));
@@ -1053,5 +1067,6 @@
         return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
     }
 
+    readDebugFlag();
     log(`${config.version} loaded`);
 })();
