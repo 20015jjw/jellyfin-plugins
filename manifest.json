@@ -34,6 +34,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "1.3.0.0",
+        "changelog": "Web client: a page script catches up the moment you resume or come back to a tab (no websocket wait): jumps to where another device got further (with Undo), moves a paused tab while paused, and moves on from an episode finished elsewhere to the next one at its saved spot (with Back). Other players keep the server-side catch-up.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/20015jjw/jellyfin-plugins/releases/download/TidyContinueWatching-v1.3.0.0/tidy-continue-watching_1.3.0.0.zip",
+        "checksum": "ba71da46888b0e52337e33ce3757be63",
+        "timestamp": "2026-12-09T07:02:39Z"
+      },
+      {
         "version": "1.2.3.0",
         "changelog": "The 'you're further along' message is now a dialog instead of a toast, so it no longer covers the Next button. It also mentions Shift+N.",
         "targetAbi": "12.4.0.0",
