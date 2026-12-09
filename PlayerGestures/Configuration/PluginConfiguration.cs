@@ -1,0 +1,46 @@
+using MediaBrowser.Model.Plugins;
+
+namespace Jellyfin.Plugin.PlayerGestures.Configuration;
+
+/// <summary>
+/// Plugin settings, edited on the plugin's settings page. They apply to every user and take effect when
+/// a browser next loads the web client.
+/// </summary>
+public class PluginConfiguration : BasePluginConfiguration
+{
+    /// <summary>
+    /// Gets or sets a value indicating whether the gestures are on at all.
+    /// </summary>
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets how many seconds a double-tap on the left or right side skips. Each further tap on
+    /// the same side adds the same amount again.
+    /// </summary>
+    public int SkipSeconds { get; set; } = 10;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether a double-tap in the middle plays or pauses.
+    /// </summary>
+    public bool DoubleTapMiddlePlayPause { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether swiping sideways scrubs through the video.
+    /// </summary>
+    public bool SwipeToScrub { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets how many seconds a swipe across the whole width of the screen moves.
+    /// </summary>
+    public int ScrubSecondsPerScreen { get; set; } = 120;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether holding a finger down plays faster until it's lifted.
+    /// </summary>
+    public bool HoldToSpeedUp { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets the playback speed while holding.
+    /// </summary>
+    public double HoldSpeed { get; set; } = 2.0;
+}

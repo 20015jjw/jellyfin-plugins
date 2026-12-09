@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Player Gestures</title>
+</head>
+<body>
+    <div id="PlayerGesturesConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox">
+        <div data-role="content">
+            <div class="content-primary">
+                <form id="PlayerGesturesConfigForm">
+                    <div class="verticalSection">
+                        <h2 class="sectionTitle">Player Gestures</h2>
+                        <div class="fieldDescription">
+                            Touch gestures for the video player in the web client (browsers, and apps that show the web
+                            client), for every user. Mouse and keyboard work as before. Changes apply the next time a
+                            browser loads Jellyfin: reload open tabs to pick them up.
+                        </div>
+                    </div>
+
+                    <div class="checkboxContainer">
+                        <label class="emby-checkbox-label">
+                            <input id="pgEnabled" type="checkbox" is="emby-checkbox" />
+                            <span>Turn gestures on</span>
+                        </label>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="pgSkipSeconds">Double-tap left or right skips (seconds)</label>
+                        <input id="pgSkipSeconds" type="number" is="emby-input" min="0" max="600" step="1" />
+                        <div class="fieldDescription">Each further tap on the same side adds this again. 0 turns skipping off.</div>
+                    </div>
+
+                    <div class="checkboxContainer">
+                        <label class="emby-checkbox-label">
+                            <input id="pgMiddle" type="checkbox" is="emby-checkbox" />
+                            <span>Double-tap the middle to play or pause</span>
+                        </label>
+                    </div>
+
+                    <div class="checkboxContainer">
+                        <label class="emby-checkbox-label">
+                            <input id="pgSwipe" type="checkbox" is="emby-checkbox" />
+                            <span>Swipe sideways to scrub</span>
+                        </label>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="pgScrub">A swipe across the whole screen moves (seconds)</label>
+                        <input id="pgScrub" type="number" is="emby-input" min="10" max="3600" step="1" />
+                    </div>
+
+                    <div class="checkboxContainer">
+                        <label class="emby-checkbox-label">
+                            <input id="pgHold" type="checkbox" is="emby-checkbox" />
+                            <span>Hold a finger down to play faster</span>
+                        </label>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="pgHoldSpeed">Speed while holding</label>
+                        <input id="pgHoldSpeed" type="number" is="emby-input" min="0.25" max="4" step="0.25" />
+                    </div>
+
+                    <div>
+                        <button is="emby-button" type="submit" class="raised button-submit block emby-button">
+                            <span>Save</span>
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+        <script type="text/javascript">
+            (function () {
+                var pluginUniqueId = '555e894c-84e8-4da4-a8a6-e306781dd0f9';
+                var page = document.querySelector('#PlayerGesturesConfigPage');
+
+                function number(id, fallback) {
+                    var value = parseFloat(page.querySelector(id).value);
+                    return isFinite(value) ? value : fallback;
+                }
+
+                page.addEventListener('pageshow', function () {
+                    Dashboard.showLoadingMsg();
+                    ApiClient.getPluginConfiguration(pluginUniqueId).then(function (config) {
+                        page.querySelector('#pgEnabled').checked = config.Enabled;
+                        page.querySelector('#pgSkipSeconds').value = config.SkipSeconds;
+                        page.querySelector('#pgMiddle').checked = config.DoubleTapMiddlePlayPause;
+                        page.querySelector('#pgSwipe').checked = config.SwipeToScrub;
+                        page.querySelector('#pgScrub').value = config.ScrubSecondsPerScreen;
+                        page.querySelector('#pgHold').checked = config.HoldToSpeedUp;
+                        page.querySelector('#pgHoldSpeed').value = config.HoldSpeed;
+                    }).finally(function () {
+                        Dashboard.hideLoadingMsg();
+                    });
+                });
+
+                page.querySelector('#PlayerGesturesConfigForm').addEventListener('submit', function (e) {
+                    e.preventDefault();
+                    Dashboard.showLoadingMsg();
+                    ApiClient.getPluginConfiguration(pluginUniqueId).then(function (config) {
+                        config.Enabled = page.querySelector('#pgEnabled').checked;
+                        config.SkipSeconds = Math.round(number('#pgSkipSeconds', 10));
+                        config.DoubleTapMiddlePlayPause = page.querySelector('#pgMiddle').checked;
+                        config.SwipeToScrub = page.querySelector('#pgSwipe').checked;
+                        config.ScrubSecondsPerScreen = Math.round(number('#pgScrub', 120));
+                        config.HoldToSpeedUp = page.querySelector('#pgHold').checked;
+                        config.HoldSpeed = number('#pgHoldSpeed', 2);
+                        return ApiClient.updatePluginConfiguration(pluginUniqueId, config);
+                    }).then(function (result) {
+                        Dashboard.processPluginConfigurationUpdateResult(result);
+                    }).catch(function () {
+                        Dashboard.hideLoadingMsg();
+                    });
+                    return false;
+                });
+            })();
+        </script>
+    </div>
+</body>
+</html>

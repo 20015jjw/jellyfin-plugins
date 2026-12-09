@@ -1,0 +1,68 @@
+# Player Gestures (Jellyfin 12.x plugin)
+
+Adds touch gestures to the video player in Jellyfin's web client: in a browser on a tablet or phone, and
+in apps that show the web client. On its own, the player only shows or hides its controls when you tap.
+
+| Gesture | What it does |
+| --- | --- |
+| Tap | Shows or hides the controls, as before |
+| Double-tap left / right | Skips back / forward 10 s; each further tap on the same side adds 10 s more |
+| Double-tap the middle | Plays or pauses |
+| Swipe sideways | Scrubs: a swipe across the whole screen moves 2 minutes, shown at the top while you swipe |
+| Hold | Plays at 2× until you lift your finger (only while playing) |
+
+Only touches on the video itself count. The control bar, menus and dialogs work as before, and so do
+mouse and keyboard. Seeks go through the player's own position slider, so transcodes are handled exactly
+as when you drag it.
+
+A single tap now waits about a third of a second before showing the controls, to see whether a second
+tap follows.
+
+## What it can't do
+
+- **Volume or brightness swipes:** browsers on iPad and iPhone don't let a web page change either.
+- **iPhone fullscreen:** there, Safari plays the video in Apple's own player, which has its own gestures.
+- **Native players** (Swiftfin, the Android app's own player, TV apps) don't run the web client, so they
+  don't get these gestures.
+
+## How it works
+
+The plugin adds one script tag to the web client's `index.html` as the server sends it. The file on disk
+isn't touched, so disabling or removing the plugin removes the tag. The script is served from
+`/PlayerGestures/client.js` with the current settings built in. When the server starts serving the page,
+it logs `Player Gestures: client script injected into the web client (<version>)`. The browser console
+shows `[Player Gestures] <version> loaded`.
+
+It relies on how jellyfin-web lays out its player page. If a Jellyfin update changes that, the gestures
+may stop working until the plugin is updated, but the player itself keeps working as normal.
+
+This only works when Jellyfin serves the web client itself (the default). If a reverse proxy serves the
+web client's files directly, the tag isn't added.
+
+## Install
+
+In Jellyfin: **Dashboard > Plugins > Repositories > add**
+
+    https://raw.githubusercontent.com/20015jjw/jellyfin-plugins/main/manifest.json
+
+Then install **Player Gestures** from the catalog, restart Jellyfin, and reload any open Jellyfin tabs.
+
+## Settings
+
+On the plugin's settings page, for every user:
+
+- **Turn gestures on** (default on)
+- **Double-tap left or right skips** (default 10 seconds; 0 turns skipping off)
+- **Double-tap the middle to play or pause** (default on; when off, the screen splits into two halves for
+  skipping)
+- **Swipe sideways to scrub** (default on), and how far a full-width swipe moves (default 120 seconds)
+- **Hold a finger down to play faster** (default on), and the speed (default 2×)
+
+Changes apply the next time a browser loads Jellyfin, so reload open tabs to pick them up.
+
+## Build and release
+
+From the repository root:
+
+    dotnet build PlayerGestures -c Release
+    ./release.sh PlayerGestures 1.0.0.0 "What changed"
