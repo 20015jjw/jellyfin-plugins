@@ -1,8 +1,6 @@
 using System;
-using System.IO;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
+using Jellyfin.Plugin.Shared;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -16,14 +14,7 @@ namespace Jellyfin.Plugin.PlayerGestures.Api;
 [Route("PlayerGestures")]
 public class PlayerGesturesController : ControllerBase
 {
-    private static readonly Lazy<string> Script = new(() =>
-    {
-        var assembly = typeof(PlayerGesturesController).Assembly;
-        using var stream = assembly.GetManifestResourceStream("Jellyfin.Plugin.PlayerGestures.Web.gestures.js")
-            ?? throw new InvalidOperationException("gestures.js is missing from the plugin");
-        using var reader = new StreamReader(stream);
-        return reader.ReadToEnd();
-    });
+    private static readonly Lazy<string> Script = new(() => PageScript.ReadResource("Jellyfin.Plugin.PlayerGestures.Web.gestures.js"));
 
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
@@ -53,19 +44,7 @@ public class PlayerGesturesController : ControllerBase
             autoplayToggle = c.AutoplayToggle,
         };
 
-        // Wrapped in a block so the settings constant doesn't leak into the page's global scope.
-        var body = "{\nconst PLAYER_GESTURES_CONFIG = " + JsonSerializer.Serialize(settings, JsonOptions) + ";\n" + Script.Value + "\n}\n";
-        var bytes = Encoding.UTF8.GetBytes(body);
-        var etag = "\"pg-" + Convert.ToHexString(SHA256.HashData(bytes), 0, 8).ToLowerInvariant() + "\"";
-
         // Settings changes must reach browsers on their next load, so they check back every time.
-        Response.Headers.CacheControl = "no-cache";
-        Response.Headers.ETag = etag;
-        if (Request.Headers.IfNoneMatch.ToString().Contains(etag, StringComparison.Ordinal))
-        {
-            return StatusCode(StatusCodes.Status304NotModified);
-        }
-
-        return File(bytes, "application/javascript; charset=utf-8");
+        return PageScript.Serve(this, PageScript.Build(Script.Value, "PLAYER_GESTURES_CONFIG", settings, JsonOptions), "pg");
     }
 }

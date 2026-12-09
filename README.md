@@ -26,3 +26,11 @@ Needs the .NET 10 SDK, `gh`, `python3` and `zip`.
 (tagged `<folder>-v<version>`), and adds the version to that plugin's entry in `manifest.json`.
 A new plugin needs its entry in `manifest.json` (with an empty `versions` list) before its first
 release.
+
+## Shared code
+
+`Shared/` holds code used by the plugins that add a script to the web client (Tidy Continue Watching,
+Player Gestures): the step that adds the script tag to index.html, serving the script, and `jf-web.js`,
+the page-side helpers served in front of each script. Each plugin's `.csproj` links these files in, so
+every plugin still builds, ships and loads on its own. A change here needs a release of each plugin
+that uses it.

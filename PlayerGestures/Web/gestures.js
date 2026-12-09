@@ -151,44 +151,8 @@
     // With it, positions are read and seeks made in exact times. It isn't public: it's found by what its
     // code contains and only used if it has the player that's playing right now. Without it, everything
     // goes through the position slider (accurate to 0.01% of the video) and the server's session info.
-
-    let manager; // undefined: not looked for yet; null: not available
-
-    function playbackManager() {
-        if (manager) {
-            return manager.getCurrentPlayer() ? manager : null;
-        }
-        if (manager === null) {
-            return null;
-        }
-        manager = null;
-        try {
-            const chunk = Object.keys(window).filter((k) => k.startsWith('webpackChunk')).map((k) => window[k])
-                .find((c) => c && typeof c.push === 'function');
-            let req = null;
-            if (chunk) {
-                chunk.push([[Symbol('player-gestures')], {}, (r) => {
-                    req = r;
-                }]);
-            }
-            for (const id of Object.keys((req && req.m) || {})) {
-                const src = String(req.m[id]);
-                if (!src.includes('seekPercent') || !src.includes('getCurrentPlayer') || !src.includes('toggleFullscreen')) {
-                    continue;
-                }
-                const found = Object.values(req(id) || {}).find((v) => v && typeof v.seek === 'function'
-                    && typeof v.getPlayerState === 'function' && typeof v.getCurrentPlayer === 'function');
-                if (found && found.getCurrentPlayer()) {
-                    manager = found;
-                    break;
-                }
-            }
-        } catch (err) {
-            log('could not look for the playback manager', err);
-        }
-        log(manager ? 'using the playback manager' : 'playback manager not found; using the position slider');
-        return manager;
-    }
+    // It's looked up by Shared/jf-web.js, which is served in front of this script.
+    const playbackManager = JF_WEB.playbackManagerLookup('player-gestures', log);
 
     /** The playback manager's state for what's playing, or null. */
     function playerState() {

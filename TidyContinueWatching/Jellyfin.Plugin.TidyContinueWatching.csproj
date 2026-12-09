@@ -32,4 +32,12 @@
     <EmbeddedResource Include="Web\client.js" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Code shared with the other plugins that add a page script; compiled into this plugin, so it still
+         ships and loads on its own. -->
+    <Compile Include="..\Shared\WebClientInjectorBase.cs" Link="Shared\WebClientInjectorBase.cs" />
+    <Compile Include="..\Shared\PageScript.cs" Link="Shared\PageScript.cs" />
+    <EmbeddedResource Include="..\Shared\jf-web.js" Link="Shared\jf-web.js" LogicalName="Shared.jf-web.js" />
+  </ItemGroup>
+
 </Project>

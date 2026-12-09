@@ -1,12 +1,9 @@
 using System;
-using System.IO;
 using System.Linq;
 using System.Net.Mime;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.Shared;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
@@ -28,14 +25,7 @@ namespace Jellyfin.Plugin.TidyContinueWatching.Api;
 [Route("TidyContinueWatching")]
 public class TidyContinueWatchingController : ControllerBase
 {
-    private static readonly Lazy<string> Script = new(() =>
-    {
-        using var stream = typeof(TidyContinueWatchingController).Assembly
-            .GetManifestResourceStream("Jellyfin.Plugin.TidyContinueWatching.Web.client.js")
-            ?? throw new InvalidOperationException("client.js is missing from the plugin");
-        using var reader = new StreamReader(stream);
-        return reader.ReadToEnd();
-    });
+    private static readonly Lazy<string> Script = new(() => PageScript.ReadResource("Jellyfin.Plugin.TidyContinueWatching.Web.client.js"));
 
     private readonly IAuthorizationContext _authContext;
     private readonly ILibraryManager _libraryManager;
@@ -83,17 +73,7 @@ public class TidyContinueWatchingController : ControllerBase
     public IActionResult GetClientScript()
     {
         var settings = new { version = Plugin.Instance?.Version.ToString() ?? "0" };
-        var body = "{\nconst TIDY_CONTINUE_WATCHING_CONFIG = " + JsonSerializer.Serialize(settings) + ";\n" + Script.Value + "\n}\n";
-        var bytes = Encoding.UTF8.GetBytes(body);
-        var etag = "\"tcw-" + Convert.ToHexString(SHA256.HashData(bytes), 0, 8).ToLowerInvariant() + "\"";
-        Response.Headers.CacheControl = "no-cache";
-        Response.Headers.ETag = etag;
-        if (Request.Headers.IfNoneMatch.ToString().Contains(etag, StringComparison.Ordinal))
-        {
-            return StatusCode(StatusCodes.Status304NotModified);
-        }
-
-        return File(bytes, "application/javascript; charset=utf-8");
+        return PageScript.Serve(this, PageScript.Build(Script.Value, "TIDY_CONTINUE_WATCHING_CONFIG", settings), "tcw");
     }
 
     /// <summary>
