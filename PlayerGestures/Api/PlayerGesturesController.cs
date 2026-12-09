@@ -48,6 +48,8 @@ public class PlayerGesturesController : ControllerBase
             scrubSecondsPerScreen = Math.Clamp(c.ScrubSecondsPerScreen, 10, 3600),
             holdToSpeedUp = c.HoldToSpeedUp,
             holdSpeed = Math.Clamp(c.HoldSpeed, 0.25, 4.0),
+            pinchForFullscreen = c.PinchForFullscreen,
+            autoplayToggle = c.AutoplayToggle,
         };
 
         // Wrapped in a block so the settings constant doesn't leak into the page's global scope.

@@ -8,8 +8,17 @@ in apps that show the web client. On its own, the player only shows or hides its
 | Tap | Shows or hides the controls, as before |
 | Double-tap left / right | Skips back / forward 10 s; each further tap on the same side adds 10 s more |
 | Double-tap the middle | Plays or pauses |
-| Swipe sideways | Scrubs: a swipe across the whole screen moves 2 minutes, shown at the top while you swipe |
+| Swipe sideways | Scrubs: a swipe across the whole screen moves 2 minutes. While you swipe, a timeline shows where you'll land, with a preview frame and the chapter name |
 | Hold | Plays at 2× until you lift your finger (only while playing) |
+| Spread two fingers / pinch | Enters / leaves fullscreen |
+
+It also adds an **Autoplay next episode** row to the player's settings menu (the gear). It's a switch for
+your own "Play next episode automatically" setting, which is stored on the server for every device, so
+another app that turns it off turns it off everywhere. This row works with a mouse too.
+
+The preview frames are Jellyfin's trickplay images, the same ones the position slider shows. A library
+only has them if **Enable trickplay image extraction** is on in its settings and the **Generate Trickplay
+Images** task has run. Without them the timeline still shows the time, without a picture.
 
 Only touches on the video itself count. The control bar, menus and dialogs work as before, and so do
 mouse and keyboard. Seeks go through the player's own position slider, so transcodes are handled exactly
@@ -57,6 +66,8 @@ On the plugin's settings page, for every user:
   skipping)
 - **Swipe sideways to scrub** (default on), and how far a full-width swipe moves (default 120 seconds)
 - **Hold a finger down to play faster** (default on), and the speed (default 2×)
+- **Spread two fingers for fullscreen, pinch to leave it** (default on)
+- **Add "Autoplay next episode" to the player's settings menu** (default on)
 
 Changes apply the next time a browser loads Jellyfin, so reload open tabs to pick them up.
 

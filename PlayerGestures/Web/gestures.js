@@ -9,8 +9,11 @@
 //   a synthetic pointerdown/pointerup pair once it's clear the tap isn't the start of a double-tap.
 // - Seeks go through the position slider's change event, which calls playbackManager.seekPercent, so
 //   transcodes are handled by Jellyfin exactly as when you drag the slider.
-// - Play/pause clicks the player's own pause button. Speed is set on the <video> element, the same as
-//   the player's setPlaybackRate.
+// - Play/pause and fullscreen click the player's own buttons. Speed is set on the <video> element, the
+//   same as the player's setPlaybackRate.
+// - The scrub preview uses the item's trickplay images, the same tiles the slider's own bubble shows.
+// - The autoplay row in the player's settings menu edits the user's "Play next episode automatically"
+//   (user.Configuration.EnableNextEpisodeAutoPlay) on the cached user object the player reads it from.
 // If anything here throws, the touch is handed back to Jellyfin as if this script weren't loaded.
 (function () {
     'use strict';
@@ -29,18 +32,23 @@
     const SKIP_COMMIT_MS = 700;    // after the last skip tap, wait this long and then seek once
     const HOLD_MS = 450;           // press this long without moving to speed up
     const SWIPE_START_PX = 18;     // sideways movement that starts a scrub
+    const PINCH_OUT = 1.25;        // fingers this much further apart: fullscreen
+    const PINCH_IN = 0.8;          // this much closer: leave fullscreen
+    const PREVIEW_WIDTH = 240;     // CSS pixels
     const NOT_VIDEO_AREA = [
         '.videoOsdBottom', '.upNextContainer', '.osdControls', '.skinHeader', '.syncPlayContainer',
         'button', 'input', 'select', 'textarea', 'a', '[role="button"]', '.dialogContainer', '.actionSheet',
     ].join(',');
+    const SETTINGS_MENU_IDS = ['aspectratio', 'playbackrate', 'quality', 'repeatmode', 'suboffset', 'stats'];
 
     const log = (...args) => console.info('[Player Gestures]', ...args);
     const doubleTapOn = config.skipSeconds > 0 || config.doubleTapMiddlePlayPause;
 
     let touch = null;       // the finger currently down: { id, x0, y0, view, mode, holdTimer, ... }
+    let pinch = null;       // two fingers down: { d0, d, view }
     let pendingTap = null;  // a first tap waiting to see if a second follows: { time, zone, timer }
     let skip = null;        // skip taps being added up: { side, steps, view, timer }
-    let runtime = { key: null, seconds: null, promise: null };
+    let playing = { key: null, info: null, promise: null };
 
     // ---- the player page --------------------------------------------------------------------------
 
@@ -87,37 +95,95 @@
         flashCenter(video && video.paused ? 'play' : 'pause');
     }
 
-    // ---- position and length ------------------------------------------------------------------------
+    function isFullscreen() {
+        return !!(document.fullscreenElement || document.webkitFullscreenElement);
+    }
 
-    /** The video's full length in seconds, as Jellyfin knows it (a transcode's <video> may not). */
-    function getRuntime() {
+    /** Must run inside a touchend handler: browsers only allow fullscreen in response to the user. */
+    function setFullscreen(view, on) {
+        const button = view.querySelector('.btnFullscreen');
+        if (!button || button.classList.contains('hide') || isFullscreen() === on) {
+            return;
+        }
+        button.click();
+    }
+
+    // ---- what's playing -----------------------------------------------------------------------------
+
+    /**
+     * Length, item, media source, trickplay tiles and chapters of what's playing, looked up once per
+     * video. The length is Jellyfin's, because a transcode's <video> may not know it.
+     */
+    function nowPlaying() {
         const video = videoElement();
         const key = video ? video.currentSrc || video.src : null;
-        if (key && runtime.key === key && (runtime.seconds || runtime.promise)) {
-            return runtime.promise || Promise.resolve(runtime.seconds);
+        if (key && playing.key === key && (playing.info || playing.promise)) {
+            return playing.promise || Promise.resolve(playing.info);
         }
 
         const fromVideo = video && isFinite(video.duration) && video.duration > 0 ? video.duration : null;
-        const state = { key, seconds: null, promise: null };
-        runtime = state;
-        state.promise = fetchRuntime()
-            .catch(() => null)
-            .then((seconds) => {
-                state.seconds = seconds || fromVideo;
+        const state = { key, info: null, promise: null };
+        playing = state;
+        state.promise = fetchNowPlaying()
+            .catch((err) => {
+                log('could not look up what is playing', err);
+                return null;
+            })
+            .then((info) => {
+                info = info || {};
+                info.runtime = info.runtime || fromVideo;
+                state.info = info;
                 state.promise = null;
-                return state.seconds;
+                return info;
             });
         return state.promise;
     }
 
-    async function fetchRuntime() {
+    async function fetchNowPlaying() {
         const api = window.ApiClient;
         if (!api || !api.getJSON || !api.deviceId) {
             return null;
         }
         const sessions = await api.getJSON(api.getUrl('Sessions', { deviceId: api.deviceId() }));
-        const playing = (sessions || []).find((s) => s.NowPlayingItem && s.NowPlayingItem.RunTimeTicks);
-        return playing ? playing.NowPlayingItem.RunTimeTicks / 1e7 : null;
+        const session = (sessions || []).find((s) => s.NowPlayingItem);
+        if (!session) {
+            return null;
+        }
+        const nowItem = session.NowPlayingItem;
+        const mediaSourceId = session.PlayState && session.PlayState.MediaSourceId;
+        const info = { runtime: nowItem.RunTimeTicks ? nowItem.RunTimeTicks / 1e7 : null, itemId: nowItem.Id, mediaSourceId };
+        try {
+            const item = await api.getItem(api.getCurrentUserId(), nowItem.Id);
+            info.runtime = item.RunTimeTicks ? item.RunTimeTicks / 1e7 : info.runtime;
+            info.trickplay = pickTrickplay(item, mediaSourceId);
+            info.chapters = (item.Chapters || []).slice().sort((a, b) => a.StartPositionTicks - b.StartPositionTicks);
+        } catch (err) {
+            log('no preview images: could not load the item', err);
+        }
+        return info;
+    }
+
+    /** The trickplay resolution closest to the preview's size, as the slider's own bubble picks it. */
+    function pickTrickplay(item, mediaSourceId) {
+        const all = item.Trickplay || {};
+        const resolutions = all[mediaSourceId] || Object.values(all)[0];
+        if (!resolutions) {
+            return null;
+        }
+        const wanted = PREVIEW_WIDTH * (window.devicePixelRatio || 1);
+        let best = null;
+        Object.values(resolutions).forEach((info) => {
+            if (!best
+                || (best.Width > wanted && info.Width < best.Width)
+                || (info.Width > best.Width && info.Width <= wanted)) {
+                best = info;
+            }
+        });
+        return best;
+    }
+
+    function getRuntime() {
+        return nowPlaying().then((info) => info.runtime);
     }
 
     /** Where playback is, in seconds, read off Jellyfin's own position slider. */
@@ -138,11 +204,11 @@
         return true;
     }
 
-    // Look the length up when a video starts, so a gesture doesn't have to wait for it.
+    // Look it up when a video starts, so a gesture doesn't have to wait for it.
     ['loadedmetadata', 'playing'].forEach((type) => {
         document.addEventListener(type, (e) => {
             if (e.target instanceof HTMLVideoElement && playerView()) {
-                setTimeout(getRuntime, 1500); // give the server a moment to register what's playing
+                setTimeout(nowPlaying, 1500); // give the server a moment to register what's playing
             }
         }, true);
     });
@@ -259,35 +325,38 @@
 
     function startScrub(t) {
         t.mode = 'scrub';
-        t.length = null;
+        t.info = null;
         t.startSeconds = null;
-        getRuntime().then((length) => {
+        nowPlaying().then((info) => {
             if (touch === t && t.startSeconds === null) {
-                t.length = length;
-                t.startSeconds = currentSeconds(t.view, length);
+                t.info = info;
+                t.startSeconds = currentSeconds(t.view, info.runtime);
                 updateScrub(t);
             }
         });
         updateScrub(t);
     }
 
-    function updateScrub(t) {
-        const delta = t.dx / (window.innerWidth || 1) * config.scrubSecondsPerScreen;
-        t.delta = delta;
-        let text = `${delta < 0 ? '−' : '+'}${formatTime(Math.abs(delta))}`;
-        if (t.startSeconds !== null && t.length) {
-            const target = Math.min(Math.max(t.startSeconds + delta, 0), t.length);
-            text += `  ·  ${formatTime(target)} / ${formatTime(t.length)}`;
+    function scrubTarget(t) {
+        const length = t.info && t.info.runtime;
+        if (t.startSeconds === null || !length) {
+            return null;
         }
-        showPill(text);
+        return Math.min(Math.max(t.startSeconds + t.delta, 0), Math.max(length - 1, 0));
+    }
+
+    function updateScrub(t) {
+        t.delta = t.dx / (window.innerWidth || 1) * config.scrubSecondsPerScreen;
+        showScrub(t.info, t.startSeconds, scrubTarget(t), t.delta);
     }
 
     function endScrub(t) {
-        if (t.startSeconds !== null && t.length && Math.abs(t.delta) >= 1) {
-            seekTo(t.view, t.startSeconds + t.delta, t.length);
-            hidePill(600);
+        const target = scrubTarget(t);
+        if (target !== null && Math.abs(t.delta) >= 1) {
+            seekTo(t.view, target, t.info.runtime);
+            hideScrub(500);
         } else {
-            hidePill(0);
+            hideScrub(0);
         }
     }
 
@@ -299,14 +368,14 @@
             if (lifted) {
                 endScrub(t);
             } else {
-                hidePill(0);
+                hideScrub(0);
             }
         } else if (t.mode === 'pending' && lifted) {
             onTap(t.x, t.view);
         }
     }
 
-    // ---- input ----------------------------------------------------------------------------------------
+    // ---- input: one finger (pointer events) ---------------------------------------------------------------
 
     document.addEventListener('pointerdown', (e) => {
         if (e.pointerType !== 'touch' || !e.isTrusted) {
@@ -319,7 +388,8 @@
             }
             e.stopPropagation();
             if (touch) {
-                // A second finger: not a gesture we handle; end whatever the first one was doing.
+                // A second finger: that's a pinch (handled with touch events below), not a one-finger
+                // gesture. End whatever the first finger was doing.
                 endTouch(touch, false);
                 touch = { id: e.pointerId, mode: 'ignored' };
                 return;
@@ -375,17 +445,170 @@
     document.addEventListener('pointerup', onPointerEnd, true);
     document.addEventListener('pointercancel', onPointerEnd, true);
 
+    // ---- input: browser defaults and two fingers (touch events) -------------------------------------------
+
+    function fingerDistance(touches) {
+        return Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
+    }
+
     // Stop the browser turning touches on the video into scrolling, zooming, clicks or a double-click
-    // (which would toggle fullscreen). Only for one finger on the bare video area.
+    // (which would toggle fullscreen), and follow two-finger pinches.
     document.addEventListener('touchstart', (e) => {
         try {
-            if (e.touches.length === 1 && videoAreaView(e.target)) {
-                e.preventDefault();
+            const view = videoAreaView(e.target);
+            if (!view) {
+                return;
+            }
+            e.preventDefault();
+            if (e.touches.length === 2 && config.pinchForFullscreen) {
+                const d = fingerDistance(e.touches);
+                pinch = { d0: d, d, view };
+            } else if (e.touches.length > 2) {
+                pinch = null;
             }
         } catch (err) {
             log('error', err);
         }
     }, { capture: true, passive: false });
+
+    document.addEventListener('touchmove', (e) => {
+        if (pinch && e.touches.length >= 2) {
+            pinch.d = fingerDistance(e.touches);
+            e.preventDefault();
+        }
+    }, { capture: true, passive: false });
+
+    function onTouchEnd(e) {
+        const p = pinch;
+        if (!p || e.touches.length >= 2) {
+            return;
+        }
+        pinch = null;
+        try {
+            const ratio = p.d / (p.d0 || 1);
+            if (e.type === 'touchend' && ratio >= PINCH_OUT) {
+                setFullscreen(p.view, true);
+            } else if (e.type === 'touchend' && ratio <= PINCH_IN) {
+                setFullscreen(p.view, false);
+            }
+        } catch (err) {
+            log('error ending a pinch', err);
+        }
+    }
+    document.addEventListener('touchend', onTouchEnd, true);
+    document.addEventListener('touchcancel', onTouchEnd, true);
+
+    // Safari's own pinch-zoom of the page.
+    ['gesturestart', 'gesturechange'].forEach((type) => {
+        document.addEventListener(type, (e) => {
+            if (videoAreaView(e.target)) {
+                e.preventDefault();
+            }
+        }, { capture: true, passive: false });
+    });
+
+    // ---- autoplay row in the player's settings menu -----------------------------------------------------
+
+    let settingsOpenedAt = 0;
+
+    document.addEventListener('click', (e) => {
+        if (e.target instanceof Element && e.target.closest('#videoOsdPage .btnVideoOsdSettings')) {
+            settingsOpenedAt = performance.now();
+        }
+    }, true);
+
+    if (config.autoplayToggle) {
+        new MutationObserver((mutations) => {
+            if (!settingsOpenedAt || performance.now() - settingsOpenedAt > 3000) {
+                return;
+            }
+            for (const m of mutations) {
+                for (const node of m.addedNodes) {
+                    const sheet = node instanceof Element && (node.matches('.actionSheet') ? node : node.querySelector('.actionSheet'));
+                    if (sheet) {
+                        try {
+                            addAutoplayRow(sheet);
+                        } catch (err) {
+                            log('could not add the autoplay row', err);
+                        }
+                    }
+                }
+            }
+        }).observe(document.body, { childList: true, subtree: true });
+    }
+
+    function addAutoplayRow(sheet) {
+        const items = Array.from(sheet.querySelectorAll('.actionSheetMenuItem'));
+        const isSettingsMenu = items.some((i) => SETTINGS_MENU_IDS.includes(i.getAttribute('data-id')));
+        if (!isSettingsMenu || sheet.querySelector('[data-id="pg-autoplay"]') || !window.ApiClient) {
+            return;
+        }
+        settingsOpenedAt = 0;
+
+        // A copy of one of the menu's own rows, so it looks the same.
+        const model = items.find((i) => i.querySelector('.actionSheetItemAsideText')) || items[0];
+        const row = model.cloneNode(true);
+        row.setAttribute('data-id', 'pg-autoplay');
+        row.querySelector('.actionSheetItemText').textContent = 'Autoplay next episode';
+        row.querySelectorAll('.listItemBodyText.secondary').forEach((el) => el.remove());
+        let aside = row.querySelector('.actionSheetItemAsideText');
+        if (!aside) {
+            aside = document.createElement('div');
+            aside.className = 'listItemAside actionSheetItemAsideText';
+            row.appendChild(aside);
+        }
+        aside.textContent = '…';
+        model.parentNode.appendChild(row);
+        keepOnScreen(sheet);
+
+        ApiClient.getCurrentUser().then((user) => {
+            aside.textContent = user.Configuration.EnableNextEpisodeAutoPlay ? 'On' : 'Off';
+        });
+
+        row.addEventListener('click', (e) => {
+            // Switch in place and keep the menu open, rather than letting it close as for other rows.
+            e.stopPropagation();
+            ApiClient.getCurrentUser().then((user) => {
+                // The player reads this same cached object, so the change applies straight away.
+                const on = !user.Configuration.EnableNextEpisodeAutoPlay;
+                user.Configuration.EnableNextEpisodeAutoPlay = on;
+                aside.textContent = on ? 'On' : 'Off';
+                return ApiClient.updateUserConfiguration(user.Id, user.Configuration).then(() => {
+                    log(`autoplay next episode turned ${on ? 'on' : 'off'}`);
+                }, (err) => {
+                    user.Configuration.EnableNextEpisodeAutoPlay = !on;
+                    aside.textContent = !on ? 'On' : 'Off';
+                    log('could not save the autoplay setting', err);
+                });
+            });
+        });
+    }
+
+    /**
+     * The menu was placed before the extra row was added (which can make it taller and wider); move it
+     * back on screen. Uses offset sizes, which the menu's opening animation doesn't scale, and checks
+     * again once that animation is over.
+     */
+    function keepOnScreen(sheet) {
+        const fit = () => {
+            const top = parseFloat(sheet.style.top);
+            const left = parseFloat(sheet.style.left);
+            if (isFinite(top)) {
+                const overflowY = top + sheet.offsetHeight - (window.innerHeight - 20);
+                if (overflowY > 0) {
+                    sheet.style.top = Math.max(10, top - overflowY) + 'px';
+                }
+            }
+            if (isFinite(left)) {
+                const overflowX = left + sheet.offsetWidth - (window.innerWidth - 20);
+                if (overflowX > 0) {
+                    sheet.style.left = Math.max(10, left - overflowX) + 'px';
+                }
+            }
+        };
+        fit();
+        setTimeout(fit, 250);
+    }
 
     // ---- what you see ---------------------------------------------------------------------------------
 
@@ -411,6 +634,23 @@
   border-radius: 50%; background: rgba(0,0,0,.5); display: flex; align-items: center; justify-content: center;
   opacity: 0; transform: scale(.8); transition: opacity .3s, transform .3s; }
 .pg-center svg { width: 2em; height: 2em; fill: #fff; }
+.pg-scrub { position: absolute; left: 6%; right: 6%; bottom: max(9%, calc(env(safe-area-inset-bottom) + 2em));
+  opacity: 0; transition: opacity .2s; font-variant-numeric: tabular-nums; }
+.pg-track { position: relative; height: 5px; border-radius: 3px; background: rgba(255,255,255,.3);
+  box-shadow: 0 0 6px rgba(0,0,0,.5); }
+.pg-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: #00a4dc; }
+.pg-origin { position: absolute; top: -4px; width: 2px; height: 13px; margin-left: -1px; background: rgba(255,255,255,.8); }
+.pg-knob { position: absolute; top: 50%; width: 15px; height: 15px; margin: -7.5px 0 0 -7.5px; border-radius: 50%;
+  background: #fff; box-shadow: 0 0 4px rgba(0,0,0,.6); }
+.pg-preview { position: absolute; bottom: 22px; transform: translateX(-50%); display: flex; flex-direction: column;
+  align-items: center; gap: 6px; }
+.pg-thumb { border-radius: 6px; background-color: #000; background-repeat: no-repeat;
+  box-shadow: 0 2px 10px rgba(0,0,0,.6); border: 2px solid rgba(255,255,255,.85); }
+.pg-label { background: rgba(0,0,0,.6); padding: .35em .8em; border-radius: 999px; white-space: nowrap; text-align: center;
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+.pg-label small { font-weight: 500; opacity: .75; margin-left: .5em; }
+.pg-chapter { font-size: 13px; font-weight: 500; max-width: 18em; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; text-shadow: 0 1px 3px rgba(0,0,0,.9); }
 .pg-show { opacity: 1; }
 .pg-center.pg-show { transform: scale(1); }`;
             document.head.appendChild(style);
@@ -418,7 +658,10 @@
             overlay.className = 'pg-overlay';
             overlay.innerHTML = '<div class="pg-bubble pg-left"><span></span></div>'
                 + '<div class="pg-bubble pg-right"><span></span></div>'
-                + '<div class="pg-pill"></div><div class="pg-center"></div>';
+                + '<div class="pg-pill"></div><div class="pg-center"></div>'
+                + '<div class="pg-scrub"><div class="pg-preview"><div class="pg-thumb"></div>'
+                + '<div class="pg-chapter"></div><div class="pg-label"></div></div>'
+                + '<div class="pg-track"><div class="pg-fill"></div><div class="pg-origin"></div><div class="pg-knob"></div></div></div>';
         }
         // In fullscreen, only the fullscreen element and what's inside it is drawn.
         const fs = document.fullscreenElement || document.webkitFullscreenElement;
@@ -458,6 +701,92 @@
 
     function hidePill(ms) {
         later('pill', ms, () => overlay && overlay.querySelector('.pg-pill').classList.remove('pg-show'));
+    }
+
+    /** The scrub timeline: where you'll land, where you started, and a preview frame if there is one. */
+    function showScrub(info, startSeconds, target, delta) {
+        const o = ensureOverlay();
+        const scrub = o.querySelector('.pg-scrub');
+        const length = info && info.runtime;
+        const sign = delta < 0 ? '−' : '+';
+        const label = o.querySelector('.pg-label');
+        const thumb = o.querySelector('.pg-thumb');
+        const chapter = o.querySelector('.pg-chapter');
+        const preview = o.querySelector('.pg-preview');
+
+        if (target === null) {
+            // Length not known yet: only the amount.
+            label.textContent = `${sign}${formatTime(Math.abs(delta))}`;
+            thumb.style.display = 'none';
+            chapter.textContent = '';
+            o.querySelector('.pg-fill').style.width = '0';
+            o.querySelector('.pg-origin').style.display = 'none';
+            o.querySelector('.pg-knob').style.display = 'none';
+            preview.style.left = '50%';
+            scrub.classList.add('pg-show');
+            clearTimeout(timers.scrub);
+            return;
+        }
+
+        const pct = target / length * 100;
+        o.querySelector('.pg-fill').style.width = pct + '%';
+        const origin = o.querySelector('.pg-origin');
+        origin.style.display = '';
+        origin.style.left = (startSeconds / length * 100) + '%';
+        const knob = o.querySelector('.pg-knob');
+        knob.style.display = '';
+        knob.style.left = pct + '%';
+
+        label.innerHTML = '';
+        label.append(formatTime(target));
+        const small = document.createElement('small');
+        small.textContent = `${sign}${formatTime(Math.abs(delta))}`;
+        label.append(small);
+
+        const ticks = target * 1e7;
+        let chapterName = '';
+        (info.chapters || []).forEach((c) => {
+            if (c.StartPositionTicks <= ticks) {
+                chapterName = c.Name || '';
+            }
+        });
+        chapter.textContent = chapterName;
+
+        const tp = info.trickplay;
+        if (tp && info.itemId && window.ApiClient) {
+            const scale = Math.min(PREVIEW_WIDTH, window.innerWidth * 0.4) / tp.Width;
+            const n = Math.floor(target * 1000 / tp.Interval);
+            const perTile = tp.TileWidth * tp.TileHeight;
+            const index = Math.floor(n / perTile);
+            const offset = n % perTile;
+            const x = offset % tp.TileWidth;
+            const y = Math.floor(offset / tp.TileWidth);
+            const url = ApiClient.getUrl(`Videos/${info.itemId}/Trickplay/${tp.Width}/${index}.jpg`, {
+                ApiKey: ApiClient.accessToken(),
+                MediaSourceId: info.mediaSourceId,
+            });
+            thumb.style.display = '';
+            thumb.style.width = Math.round(tp.Width * scale) + 'px';
+            thumb.style.height = Math.round(tp.Height * scale) + 'px';
+            thumb.style.backgroundImage = `url("${url}")`;
+            thumb.style.backgroundSize = `${tp.TileWidth * tp.Width * scale}px auto`;
+            thumb.style.backgroundPosition = `${-x * tp.Width * scale}px ${-y * tp.Height * scale}px`;
+        } else {
+            thumb.style.display = 'none';
+        }
+
+        // Keep the preview over the knob, but on screen.
+        const trackWidth = scrub.getBoundingClientRect().width || window.innerWidth * 0.88;
+        const half = (preview.getBoundingClientRect().width || 0) / 2;
+        const px = Math.min(Math.max(pct / 100 * trackWidth, half), trackWidth - half);
+        preview.style.left = px + 'px';
+
+        scrub.classList.add('pg-show');
+        clearTimeout(timers.scrub);
+    }
+
+    function hideScrub(ms) {
+        later('scrub', ms, () => overlay && overlay.querySelector('.pg-scrub').classList.remove('pg-show'));
     }
 
     function flashCenter(icon) {

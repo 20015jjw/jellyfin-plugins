@@ -62,6 +62,24 @@
                         <input id="pgHoldSpeed" type="number" is="emby-input" min="0.25" max="4" step="0.25" />
                     </div>
 
+                    <div class="checkboxContainer">
+                        <label class="emby-checkbox-label">
+                            <input id="pgPinch" type="checkbox" is="emby-checkbox" />
+                            <span>Spread two fingers for fullscreen, pinch to leave it</span>
+                        </label>
+                    </div>
+
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input id="pgAutoplay" type="checkbox" is="emby-checkbox" />
+                            <span>Add "Autoplay next episode" to the player's settings menu</span>
+                        </label>
+                        <div class="fieldDescription checkboxFieldDescription">
+                            A switch for each user's own "Play next episode automatically" setting, which other
+                            apps can turn off for every device. Works with mouse too.
+                        </div>
+                    </div>
+
                     <div>
                         <button is="emby-button" type="submit" class="raised button-submit block emby-button">
                             <span>Save</span>
@@ -90,6 +108,8 @@
                         page.querySelector('#pgScrub').value = config.ScrubSecondsPerScreen;
                         page.querySelector('#pgHold').checked = config.HoldToSpeedUp;
                         page.querySelector('#pgHoldSpeed').value = config.HoldSpeed;
+                        page.querySelector('#pgPinch').checked = config.PinchForFullscreen;
+                        page.querySelector('#pgAutoplay').checked = config.AutoplayToggle;
                     }).finally(function () {
                         Dashboard.hideLoadingMsg();
                     });
@@ -106,6 +126,8 @@
                         config.ScrubSecondsPerScreen = Math.round(number('#pgScrub', 120));
                         config.HoldToSpeedUp = page.querySelector('#pgHold').checked;
                         config.HoldSpeed = number('#pgHoldSpeed', 2);
+                        config.PinchForFullscreen = page.querySelector('#pgPinch').checked;
+                        config.AutoplayToggle = page.querySelector('#pgAutoplay').checked;
                         return ApiClient.updatePluginConfiguration(pluginUniqueId, config);
                     }).then(function (result) {
                         Dashboard.processPluginConfigurationUpdateResult(result);

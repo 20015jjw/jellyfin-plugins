@@ -43,4 +43,16 @@ public class PluginConfiguration : BasePluginConfiguration
     /// Gets or sets the playback speed while holding.
     /// </summary>
     public double HoldSpeed { get; set; } = 2.0;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether spreading two fingers apart enters fullscreen and pinching
+    /// them together leaves it.
+    /// </summary>
+    public bool PinchForFullscreen { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the player's settings menu gets an "Autoplay next episode"
+    /// row, a switch for the user's "Play next episode automatically" setting.
+    /// </summary>
+    public bool AutoplayToggle { get; set; } = true;
 }
