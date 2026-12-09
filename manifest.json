@@ -134,6 +134,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "1.4.0.0",
+        "changelog": "Skips, swipes and scrubs seek through the web client's playback manager to the exact second, with no server lookup before the first gesture; falls back to the position slider.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/20015jjw/jellyfin-plugins/releases/download/PlayerGestures-v1.4.0.0/player-gestures_1.4.0.0.zip",
+        "checksum": "ad712894b0843c52ce4439c0e17cb47f",
+        "timestamp": "2026-12-09T07:45:46Z"
+      },
+      {
         "version": "1.3.0.0",
         "changelog": "Works alongside Tidy Continue Watching's page script: the index.html step now edits the server's response instead of serving the file itself, so both scripts load.",
         "targetAbi": "12.4.0.0",
