@@ -49,6 +49,7 @@ public class PlayerGesturesController : ControllerBase
             holdToSpeedUp = c.HoldToSpeedUp,
             holdSpeed = Math.Clamp(c.HoldSpeed, 0.25, 4.0),
             pinchForFullscreen = c.PinchForFullscreen,
+            mouseGestures = c.MouseGestures,
             autoplayToggle = c.AutoplayToggle,
         };
 

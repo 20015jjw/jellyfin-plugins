@@ -5,7 +5,7 @@
 | [Reidentify by TMDB ID](ReidentifyByTmdb/) | Re-runs Identify on each movie and series, once, using the TMDB ID already stored on the item. |
 | [Tidy Continue Watching](TidyContinueWatching/) | One Continue Watching entry per show (its Next Up episode), unaffected by switching devices. |
 | [Restart When Idle](RestartWhenIdle/) | Restarts the server for installed plugin updates once nobody is watching, optionally only in a time window. |
-| [Player Gestures](PlayerGestures/) | Touch gestures for the web client's video player: double-tap to skip, swipe to scrub, hold for 2×. |
+| [Player Gestures](PlayerGestures/) | Touch, mouse and trackpad gestures for the web client's video player: double-tap to skip, swipe or drag to scrub with a preview, hold for 2×, pinch for fullscreen. |
 
 ## Install
 

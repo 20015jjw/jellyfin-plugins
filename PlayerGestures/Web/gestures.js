@@ -1,9 +1,12 @@
 // Player Gestures: touch gestures for the Jellyfin web client's video player.
 //
-// Served by the plugin with PLAYER_GESTURES_CONFIG defined in front of it. Only touch input on the bare
-// video area is handled; mouse, pen, the control bar, menus and dialogs are left to Jellyfin.
+// Served by the plugin with PLAYER_GESTURES_CONFIG defined in front of it. Only input on the bare video
+// area is handled: touch, the left mouse button and sideways trackpad swipes. Pen, other buttons, up-and-
+// down scrolling (volume), the control bar, menus and dialogs are left to Jellyfin.
 //
 // How it fits with jellyfin-web (checked against its source, 2026-12):
+// - Mouse presses are stopped the same way and, if they turn out to be plain clicks, replayed on release,
+//   so Jellyfin's click (play/pause) and double-click (fullscreen) behave as before.
 // - The player page (#videoOsdPage) toggles its controls on every touch pointerdown. Touches on the video
 //   are stopped in the capture phase so that handler never sees them; a single tap is replayed to it as
 //   a synthetic pointerdown/pointerup pair once it's clear the tap isn't the start of a double-tap.
@@ -35,6 +38,7 @@
     const PINCH_OUT = 1.25;        // fingers this much further apart: fullscreen
     const PINCH_IN = 0.8;          // this much closer: leave fullscreen
     const PREVIEW_WIDTH = 240;     // CSS pixels
+    const WHEEL_END_MS = 350;      // a trackpad swipe is over when no scroll event came for this long
     const NOT_VIDEO_AREA = [
         '.videoOsdBottom', '.upNextContainer', '.osdControls', '.skinHeader', '.syncPlayContainer',
         'button', 'input', 'select', 'textarea', 'a', '[role="button"]', '.dialogContainer', '.actionSheet',
@@ -81,6 +85,16 @@
         const opts = { bubbles: true, cancelable: true, pointerType: 'touch', isPrimary: true };
         // The pointerup matters: the player treats the finger as down until it sees one, and keeps
         // its controls up while a finger is down.
+        view.dispatchEvent(new PointerEvent('pointerdown', opts));
+        view.dispatchEvent(new PointerEvent('pointerup', opts));
+    }
+
+    /**
+     * Lets Jellyfin handle a mouse click it didn't see: it plays or pauses after a short wait, or, if
+     * a second click follows, leaves that to the double-click (fullscreen).
+     */
+    function replayClick(view) {
+        const opts = { bubbles: true, cancelable: true, pointerType: 'mouse', button: 0, buttons: 0, isPrimary: true };
         view.dispatchEvent(new PointerEvent('pointerdown', opts));
         view.dispatchEvent(new PointerEvent('pointerup', opts));
     }
@@ -371,15 +385,22 @@
                 hideScrub(0);
             }
         } else if (t.mode === 'pending' && lifted) {
-            onTap(t.x, t.view);
+            if (t.mouse) {
+                replayClick(t.view);
+            } else {
+                onTap(t.x, t.view);
+            }
+        } else if (t.mode === 'moved' && lifted && t.mouse && Math.hypot(t.dx, t.dy) < 40) {
+            replayClick(t.view); // a slightly sloppy click is still a click
         }
     }
 
     // ---- input: one finger (pointer events) ---------------------------------------------------------------
 
     document.addEventListener('pointerdown', (e) => {
-        if (e.pointerType !== 'touch' || !e.isTrusted) {
-            return; // Mouse and pen as before; our own replayed taps go through to Jellyfin.
+        const mouse = e.pointerType === 'mouse';
+        if (!e.isTrusted || !(e.pointerType === 'touch' || (mouse && config.mouseGestures && e.button === 0))) {
+            return; // Pen and other buttons as before; our own replayed taps and clicks go through to Jellyfin.
         }
         try {
             const view = videoAreaView(e.target);
@@ -387,6 +408,14 @@
                 return;
             }
             e.stopPropagation();
+            if (mouse) {
+                // Keep getting this press's events if the mouse leaves the window mid-drag.
+                try {
+                    e.target.setPointerCapture(e.pointerId);
+                } catch (err) {
+                    // not essential
+                }
+            }
             if (touch) {
                 // A second finger: that's a pinch (handled with touch events below), not a one-finger
                 // gesture. End whatever the first finger was doing.
@@ -394,7 +423,7 @@
                 touch = { id: e.pointerId, mode: 'ignored' };
                 return;
             }
-            touch = { id: e.pointerId, x0: e.clientX, y0: e.clientY, x: e.clientX, dx: 0, view, mode: 'pending', holdTimer: 0 };
+            touch = { id: e.pointerId, mouse, x0: e.clientX, y0: e.clientY, x: e.clientX, dx: 0, dy: 0, view, mode: 'pending', holdTimer: 0 };
             if (config.holdToSpeedUp) {
                 touch.holdTimer = setTimeout(startHold, HOLD_MS);
             }
@@ -414,6 +443,7 @@
             const dy = e.clientY - t.y0;
             t.x = e.clientX;
             t.dx = dx;
+            t.dy = dy;
             if (t.mode === 'pending' && Math.hypot(dx, dy) > TAP_MOVE_PX) {
                 clearTimeout(t.holdTimer);
                 const sideways = Math.abs(dx) > SWIPE_START_PX && Math.abs(dx) > Math.abs(dy) * 1.5;
@@ -444,6 +474,104 @@
     }
     document.addEventListener('pointerup', onPointerEnd, true);
     document.addEventListener('pointercancel', onPointerEnd, true);
+
+    // ---- input: mouse and trackpad --------------------------------------------------------------------------
+
+    if (config.mouseGestures) {
+        // A press on the video shouldn't start selecting text or dragging the picture.
+        ['mousedown', 'dragstart'].forEach((type) => {
+            document.addEventListener(type, (e) => {
+                if ((type === 'dragstart' || e.button === 0) && videoAreaView(e.target)) {
+                    e.preventDefault();
+                }
+            }, true);
+        });
+    }
+
+    let wheel = null; // a sideways trackpad swipe being added up: { view, px, info, startSeconds, timer }
+
+    if (config.mouseGestures && config.swipeToScrub) {
+        // Sideways two-finger swipes scrub; up and down are left to Jellyfin (volume).
+        document.addEventListener('wheel', (e) => {
+            try {
+                const view = videoAreaView(e.target);
+                if (!view || e.ctrlKey) {
+                    return; // ctrlKey: a trackpad pinch in Chrome
+                }
+                const sideways = Math.abs(e.deltaX) > Math.abs(e.deltaY);
+                if (!wheel && (!sideways || !positionSlider(view))) {
+                    return;
+                }
+                // Also stops the browser's swipe-to-go-back.
+                e.preventDefault();
+                e.stopPropagation();
+                const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? window.innerHeight : 1;
+                // Move with the fingers, as with a touch swipe: fingers to the right go forward. With
+                // natural scrolling (the macOS default) that's a negative deltaX; Safari says which is on.
+                const natural = e.webkitDirectionInvertedFromDevice !== false;
+                const fingers = (natural ? -e.deltaX : e.deltaX) * unit;
+                if (!wheel) {
+                    wheel = { view, px: 0, info: null, startSeconds: null, timer: 0, started: false };
+                    const w = wheel;
+                    nowPlaying().then((info) => {
+                        if (wheel === w) {
+                            w.info = info;
+                            w.startSeconds = currentSeconds(w.view, info.runtime);
+                            if (w.started) {
+                                showWheelScrub(w);
+                            }
+                        }
+                    });
+                }
+                wheel.px += fingers;
+                if (!wheel.started && Math.abs(wheel.px) < SWIPE_START_PX) {
+                    clearTimeout(wheel.timer);
+                    wheel.timer = setTimeout(() => {
+                        wheel = null;
+                    }, WHEEL_END_MS);
+                    return;
+                }
+                wheel.started = true;
+                showWheelScrub(wheel);
+                clearTimeout(wheel.timer);
+                wheel.timer = setTimeout(endWheelScrub, WHEEL_END_MS);
+            } catch (err) {
+                wheel = null;
+                log('error during a trackpad swipe', err);
+            }
+        }, { capture: true, passive: false });
+    }
+
+    function wheelTarget(w) {
+        const length = w.info && w.info.runtime;
+        if (w.startSeconds === null || !length) {
+            return null;
+        }
+        return Math.min(Math.max(w.startSeconds + wheelDelta(w), 0), Math.max(length - 1, 0));
+    }
+
+    function wheelDelta(w) {
+        return w.px / (window.innerWidth || 1) * config.scrubSecondsPerScreen;
+    }
+
+    function showWheelScrub(w) {
+        showScrub(w.info, w.startSeconds, wheelTarget(w), wheelDelta(w));
+    }
+
+    function endWheelScrub() {
+        const w = wheel;
+        wheel = null;
+        if (!w) {
+            return;
+        }
+        const target = wheelTarget(w);
+        if (target !== null && Math.abs(wheelDelta(w)) >= 1) {
+            seekTo(w.view, target, w.info.runtime);
+            hideScrub(500);
+        } else {
+            hideScrub(0);
+        }
+    }
 
     // ---- input: browser defaults and two fingers (touch events) -------------------------------------------
 
@@ -707,6 +835,16 @@
     function showScrub(info, startSeconds, target, delta) {
         const o = ensureOverlay();
         const scrub = o.querySelector('.pg-scrub');
+        // With a mouse, Jellyfin's control bar is often up. Then use its position slider as the timeline
+        // (ours would be a second one) and float the preview above it.
+        const bar = document.querySelector('#videoOsdPage:not(.hide) .videoOsdBottom');
+        const slider = bar && bar.querySelector('.osdPositionSlider');
+        const sliderRect = slider && !bar.classList.contains('videoOsdBottom-hidden') && slider.getBoundingClientRect();
+        const onSlider = !!(sliderRect && sliderRect.width > 0);
+        o.querySelector('.pg-track').style.visibility = onSlider ? 'hidden' : '';
+        scrub.style.left = onSlider ? sliderRect.left + 'px' : '';
+        scrub.style.right = onSlider ? (window.innerWidth - sliderRect.right) + 'px' : '';
+        scrub.style.bottom = onSlider ? (window.innerHeight - sliderRect.top - 4) + 'px' : '';
         const length = info && info.runtime;
         const sign = delta < 0 ? '−' : '+';
         const label = o.querySelector('.pg-label');

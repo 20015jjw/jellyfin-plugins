@@ -45,6 +45,13 @@ public class PluginConfiguration : BasePluginConfiguration
     public double HoldSpeed { get; set; } = 2.0;
 
     /// <summary>
+    /// Gets or sets a value indicating whether the mouse and trackpad get gestures too: drag sideways or
+    /// swipe two fingers sideways on a trackpad to scrub, hold the button down to play faster. They follow
+    /// the scrub and hold settings. A plain click and double-click work as before.
+    /// </summary>
+    public bool MouseGestures { get; set; } = true;
+
+    /// <summary>
     /// Gets or sets a value indicating whether spreading two fingers apart enters fullscreen and pinching
     /// them together leaves it.
     /// </summary>

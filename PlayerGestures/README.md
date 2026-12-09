@@ -1,7 +1,9 @@
 # Player Gestures (Jellyfin 12.x plugin)
 
-Adds touch gestures to the video player in Jellyfin's web client: in a browser on a tablet or phone, and
+Adds touch, mouse and trackpad gestures to the video player in Jellyfin's web client: in a browser, and
 in apps that show the web client. On its own, the player only shows or hides its controls when you tap.
+
+**Touch:**
 
 | Gesture | What it does |
 | --- | --- |
@@ -12,6 +14,19 @@ in apps that show the web client. On its own, the player only shows or hides its
 | Hold | Plays at 2× until you lift your finger (only while playing) |
 | Spread two fingers / pinch | Enters / leaves fullscreen |
 
+**Mouse and trackpad** (on the video, not the control bar):
+
+| Gesture | What it does |
+| --- | --- |
+| Click / double-click | Plays or pauses / toggles fullscreen, as before |
+| Drag sideways | Scrubs, with the same preview |
+| Two-finger sideways swipe on a trackpad | Scrubs, with the same preview; it follows your fingers, whichever scrolling direction you use (Safari reports it; other browsers are assumed to use the macOS default, natural scrolling) |
+| Hold the button down | Plays at 2× until you let go |
+| Scroll up / down | Volume, as before |
+
+When Jellyfin's control bar is showing, the preview floats over its position slider, at the spot you'll
+land on.
+
 It also adds an **Autoplay next episode** row to the player's settings menu (the gear). It's a switch for
 your own "Play next episode automatically" setting, which is stored on the server for every device, so
 another app that turns it off turns it off everywhere. This row works with a mouse too.
@@ -20,8 +35,8 @@ The preview frames are Jellyfin's trickplay images, the same ones the position s
 only has them if **Enable trickplay image extraction** is on in its settings and the **Generate Trickplay
 Images** task has run. Without them the timeline still shows the time, without a picture.
 
-Only touches on the video itself count. The control bar, menus and dialogs work as before, and so do
-mouse and keyboard. Seeks go through the player's own position slider, so transcodes are handled exactly
+Only input on the video itself counts. The control bar, menus, dialogs and keyboard shortcuts work as
+before. Seeks go through the player's own position slider, so transcodes are handled exactly
 as when you drag it.
 
 A single tap now waits about a third of a second before showing the controls, to see whether a second
@@ -67,6 +82,7 @@ On the plugin's settings page, for every user:
 - **Swipe sideways to scrub** (default on), and how far a full-width swipe moves (default 120 seconds)
 - **Hold a finger down to play faster** (default on), and the speed (default 2×)
 - **Spread two fingers for fullscreen, pinch to leave it** (default on)
+- **Mouse and trackpad gestures** (default on): these follow the scrub and hold settings
 - **Add "Autoplay next episode" to the player's settings menu** (default on)
 
 Changes apply the next time a browser loads Jellyfin, so reload open tabs to pick them up.

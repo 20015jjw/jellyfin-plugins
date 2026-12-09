@@ -112,8 +112,8 @@
   {
     "guid": "555e894c-84e8-4da4-a8a6-e306781dd0f9",
     "name": "Player Gestures",
-    "description": "Adds touch gestures to the web client's video player: double-tap left or right to skip (more taps skip further), double-tap the middle to play or pause, swipe sideways to scrub with a timeline and preview frames, hold to play at 2\u00d7, and spread or pinch two fingers for fullscreen. Also adds an \"Autoplay next episode\" switch to the player's settings menu. Touches on the controls, mouse and keyboard work as before.",
-    "overview": "Double-tap to skip, swipe to scrub, hold for 2\u00d7 in the web player",
+    "description": "Adds gestures to the web client's video player. Touch: double-tap left or right to skip (more taps skip further), double-tap the middle to play or pause, swipe sideways to scrub with a timeline and preview frames, hold to play at 2\u00d7, spread or pinch two fingers for fullscreen. Mouse and trackpad: drag or two-finger swipe sideways to scrub, hold the button for 2\u00d7. Also adds an \"Autoplay next episode\" switch to the player's settings menu.",
+    "overview": "Touch, mouse and trackpad gestures for the web player",
     "owner": "20015jjw",
     "category": "General",
     "versions": [
