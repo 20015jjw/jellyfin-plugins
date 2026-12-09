@@ -18,6 +18,9 @@ public class ServiceRegistrator : IPluginServiceRegistrator
         // global MVC filter. It ignores every action except the resume-items endpoints.
         serviceCollection.Configure<MvcOptions>(options => options.Filters.Add<ResumeItemsFilter>());
 
+        // Keeps a paused, left-behind player from saving its old position over the newer one.
+        serviceCollection.Configure<MvcOptions>(options => options.Filters.Add<StalePositionFilter>());
+
         // Catches up a device left behind on another device. The page script (web client) asks the
         // controller itself; other players are moved by the nudge from the server.
         serviceCollection.AddSingleton<PositionTracker>();

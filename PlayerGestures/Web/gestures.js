@@ -146,6 +146,64 @@
         button.click();
     }
 
+    // ---- Jellyfin's playback manager (optional) ------------------------------------------------------
+    //
+    // With it, positions are read and seeks made in exact times. It isn't public: it's found by what its
+    // code contains and only used if it has the player that's playing right now. Without it, everything
+    // goes through the position slider (accurate to 0.01% of the video) and the server's session info.
+
+    let manager; // undefined: not looked for yet; null: not available
+
+    function playbackManager() {
+        if (manager) {
+            return manager.getCurrentPlayer() ? manager : null;
+        }
+        if (manager === null) {
+            return null;
+        }
+        manager = null;
+        try {
+            const chunk = Object.keys(window).filter((k) => k.startsWith('webpackChunk')).map((k) => window[k])
+                .find((c) => c && typeof c.push === 'function');
+            let req = null;
+            if (chunk) {
+                chunk.push([[Symbol('player-gestures')], {}, (r) => {
+                    req = r;
+                }]);
+            }
+            for (const id of Object.keys((req && req.m) || {})) {
+                const src = String(req.m[id]);
+                if (!src.includes('seekPercent') || !src.includes('getCurrentPlayer') || !src.includes('toggleFullscreen')) {
+                    continue;
+                }
+                const found = Object.values(req(id) || {}).find((v) => v && typeof v.seek === 'function'
+                    && typeof v.getPlayerState === 'function' && typeof v.getCurrentPlayer === 'function');
+                if (found && found.getCurrentPlayer()) {
+                    manager = found;
+                    break;
+                }
+            }
+        } catch (err) {
+            log('could not look for the playback manager', err);
+        }
+        log(manager ? 'using the playback manager' : 'playback manager not found; using the position slider');
+        return manager;
+    }
+
+    /** The playback manager's state for what's playing, or null. */
+    function playerState() {
+        const pm = playbackManager();
+        if (!pm) {
+            return null;
+        }
+        try {
+            const state = pm.getPlayerState(pm.getCurrentPlayer());
+            return state && state.NowPlayingItem && state.PlayState ? state : null;
+        } catch (err) {
+            return null;
+        }
+    }
+
     // ---- what's playing -----------------------------------------------------------------------------
 
     /**
@@ -162,6 +220,19 @@
         const fromVideo = video && isFinite(video.duration) && video.duration > 0 ? video.duration : null;
         const state = { key, info: null, promise: null };
         playing = state;
+
+        // With the playback manager, length and item are known straight away; only the preview images
+        // and chapters need the server, and they're filled in when they arrive.
+        const ps = playerState();
+        if (ps) {
+            const item = ps.NowPlayingItem;
+            const mediaSourceId = (ps.MediaSource && ps.MediaSource.Id) || ps.PlayState.MediaSourceId;
+            const info = { runtime: item.RunTimeTicks ? item.RunTimeTicks / 1e7 : fromVideo, itemId: item.Id, mediaSourceId };
+            state.info = info;
+            fetchPreviews(info).catch((err) => log('no preview images: could not load the item', err));
+            return Promise.resolve(info);
+        }
+
         state.promise = fetchNowPlaying()
             .catch((err) => {
                 log('could not look up what is playing', err);
@@ -201,6 +272,13 @@
         return info;
     }
 
+    async function fetchPreviews(info) {
+        const api = window.ApiClient;
+        const item = await api.getItem(api.getCurrentUserId(), info.itemId);
+        info.trickplay = pickTrickplay(item, info.mediaSourceId);
+        info.chapters = (item.Chapters || []).slice().sort((a, b) => a.StartPositionTicks - b.StartPositionTicks);
+    }
+
     /** The trickplay resolution closest to the preview's size, as the slider's own bubble picks it. */
     function pickTrickplay(item, mediaSourceId) {
         const all = item.Trickplay || {};
@@ -224,8 +302,12 @@
         return nowPlaying().then((info) => info.runtime);
     }
 
-    /** Where playback is, in seconds, read off Jellyfin's own position slider. */
+    /** Where playback is, in seconds: exact from the playback manager, or read off the position slider. */
     function currentSeconds(view, length) {
+        const ps = playerState();
+        if (ps && typeof ps.PlayState.PositionTicks === 'number') {
+            return ps.PlayState.PositionTicks / 1e7;
+        }
         const slider = positionSlider(view);
         const percent = slider ? parseFloat(slider.value) : NaN;
         return isFinite(percent) && length ? percent / 100 * length : null;
@@ -237,6 +319,11 @@
             return false;
         }
         const target = Math.min(Math.max(seconds, 0), Math.max(length - 1, 0));
+        const pm = playbackManager();
+        if (pm) {
+            pm.seek(Math.round(target * 1e7), pm.getCurrentPlayer());
+            return true;
+        }
         slider.value = String(target / length * 100);
         slider.dispatchEvent(new Event('change', { bubbles: true }));
         return true;

@@ -48,6 +48,13 @@ the server.)
   ⏭ to jump there."*), with the episode queued next so the player's Next button goes there and starts at
   the saved position.
 
+**For every player:** a paused player that another device has played past since no longer saves its old
+spot. Its paused reports, and the report it sends when it stops, are saved with the other device's
+position instead (or 0:00 if the other device finished it), so the progress bar and Continue Watching
+don't jump back while an old tab sits paused somewhere. Reports while playing are never changed, nor are
+those from the device that played most recently. The server log says so once per stale stretch: *"Safari
+is sitting at 0:41 in …, but Chrome played since; saving 4:21 instead"*.
+
 The plugin's memory of positions starts empty after a server restart.
 
 Each time a player starts or resumes, or the script asks, the server log gets one `Tidy Continue Watching:`

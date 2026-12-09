@@ -36,8 +36,10 @@ only has them if **Enable trickplay image extraction** is on in its settings and
 Images** task has run. Without them the timeline still shows the time, without a picture.
 
 Only input on the video itself counts. The control bar, menus, dialogs and keyboard shortcuts work as
-before. Seeks go through the player's own position slider, so transcodes are handled exactly
-as when you drag it.
+before. Seeks go through the web client's own playback manager, to the exact second, so transcodes are
+handled exactly as when you drag the slider. (The script finds the playback manager inside the page; if a
+Jellyfin update makes that impossible, it seeks through the position slider instead, which is accurate to
+0.01% of the video, and the browser console says `playback manager not found`.)
 
 A single tap now waits about a third of a second before showing the controls, to see whether a second
 tap follows.

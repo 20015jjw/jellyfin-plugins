@@ -189,6 +189,35 @@ public sealed class PositionTracker
     }
 
     /// <summary>
+    /// For a report from a device that isn't playing (paused, or stopping): if another device has played the
+    /// video since this one last did, the position the report should carry instead, so the server saves the
+    /// newer spot rather than the old one this device is still sitting at. 0 if the other device finished it.
+    /// </summary>
+    /// <param name="userId">The user.</param>
+    /// <param name="itemId">The video (its primary version).</param>
+    /// <param name="deviceId">The reporting device.</param>
+    /// <returns>The position to save instead and the device it's from, or null if the report is current.</returns>
+    public (long PositionTicks, string FromDevice)? StaleReplacement(Guid userId, Guid itemId, string deviceId)
+    {
+        lock (_lock)
+        {
+            if (!_latest.TryGetValue((userId, itemId), out var latest) || latest.DeviceId == deviceId)
+            {
+                return null;
+            }
+
+            // A device the plugin hasn't seen play this since the server started is a leftover too: anything
+            // that starts playing is recorded at its start.
+            if (_byDevice.TryGetValue((userId, itemId, deviceId), out var own) && own.At >= latest.At)
+            {
+                return null;
+            }
+
+            return (latest.Completed ? 0 : latest.PositionTicks, latest.DeviceName);
+        }
+    }
+
+    /// <summary>
     /// Records that a device has been moved to <paramref name="positionTicks"/> by the page script, so its
     /// own reports don't count as an old spot to catch up from again.
     /// </summary>
