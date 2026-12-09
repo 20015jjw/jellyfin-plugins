@@ -34,6 +34,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "1.4.1.0",
+        "changelog": "Internal: injection code shared with the other plugin; no visible changes",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/20015jjw/jellyfin-plugins/releases/download/TidyContinueWatching-v1.4.1.0/tidy-continue-watching_1.4.1.0.zip",
+        "checksum": "43758324ad194799ebfdc9dac607108e",
+        "timestamp": "2026-12-09T08:15:58Z"
+      },
+      {
         "version": "1.4.0.0",
         "changelog": "A paused player that another device has played past no longer saves its old position (paused and stop reports are saved with the newer spot, or 0:00 if finished elsewhere); works for every player.",
         "targetAbi": "12.4.0.0",
