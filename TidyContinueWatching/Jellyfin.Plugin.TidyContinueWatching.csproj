@@ -22,8 +22,14 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- For the MVC action filter; provided by the server at runtime. -->
+    <!-- For the MVC action filter, the page script's controller and the web pipeline step; provided by the
+         server at runtime. -->
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Remove="Web\client.js" />
+    <EmbeddedResource Include="Web\client.js" />
   </ItemGroup>
 
 </Project>

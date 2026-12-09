@@ -4,7 +4,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Net;
 using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Extensions;
@@ -13,31 +12,31 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
-using Microsoft.Net.Http.Headers;
 
 namespace Jellyfin.Plugin.PlayerGestures;
 
 /// <summary>
-/// Puts a step in front of the server's request pipeline that serves the web client's index.html with
-/// one extra script tag, which loads the gesture script from <see cref="Api.PlayerGesturesController"/>.
+/// Puts a step in front of the server's request pipeline that adds one script tag to the web client's
+/// index.html as it's sent, loading the gesture script from <see cref="Api.PlayerGesturesController"/>.
 /// </summary>
 /// <remarks>
-/// The file on disk is never changed: removing or disabling the plugin removes the tag with it. Every
-/// other request, and index.html itself when anything is unexpected, goes to the server untouched.
+/// <para>The file on disk is never changed: removing or disabling the plugin removes the tag with it.</para>
+/// <para>The step lets the server produce index.html as usual and edits the result, so other plugins doing
+/// the same thing (Tidy Continue Watching) chain with it in any order. It asks for the page uncompressed and
+/// unconditionally, then answers the browser's own If-None-Match against the edited page. Anything
+/// unexpected, and every other request, goes through untouched.</para>
 /// </remarks>
 public class WebClientInjector : IStartupFilter
 {
     /// <summary>
-    /// What the tag's src starts with, relative to /web/index.html so it also works under a base URL.
+    /// The tag's src, relative to /web/index.html so it also works under a base URL. Also how a page that
+    /// already has the tag is recognised.
     /// </summary>
     private const string ScriptPath = "../PlayerGestures/client.js";
 
     private readonly IServerConfigurationManager _serverConfig;
-    private readonly IApplicationPaths _appPaths;
     private readonly IConfiguration _appConfig;
     private readonly ILogger<WebClientInjector> _logger;
-
-    private volatile Injected? _cached;
     private int _loggedInjected;
     private int _loggedNoBody;
 
@@ -45,17 +44,11 @@ public class WebClientInjector : IStartupFilter
     /// Initializes a new instance of the <see cref="WebClientInjector"/> class.
     /// </summary>
     /// <param name="serverConfig">The server configuration, for the base URL.</param>
-    /// <param name="appPaths">The application paths, for where the web client lives.</param>
     /// <param name="appConfig">The startup configuration, for whether the server hosts the web client.</param>
     /// <param name="logger">The logger.</param>
-    public WebClientInjector(
-        IServerConfigurationManager serverConfig,
-        IApplicationPaths appPaths,
-        IConfiguration appConfig,
-        ILogger<WebClientInjector> logger)
+    public WebClientInjector(IServerConfigurationManager serverConfig, IConfiguration appConfig, ILogger<WebClientInjector> logger)
     {
         _serverConfig = serverConfig;
-        _appPaths = appPaths;
         _appConfig = appConfig;
         _logger = logger;
     }
@@ -65,38 +58,128 @@ public class WebClientInjector : IStartupFilter
     {
         return app =>
         {
-            app.Use(ServeIndexAsync);
+            app.Use(InjectAsync);
             next(app);
         };
     }
 
-    private Task ServeIndexAsync(HttpContext context, RequestDelegate next)
+    private static bool Enabled => Plugin.Instance?.Configuration.Enabled == true;
+
+    private static string Version => Plugin.Instance?.Version.ToString() ?? "0";
+
+    private async Task InjectAsync(HttpContext context, RequestDelegate next)
     {
+        bool isIndex;
         try
         {
-            if (IsIndexRequest(context.Request) && TryGetInjectedIndex(out var injected))
-            {
-                return WriteAsync(context, injected);
-            }
+            isIndex = Enabled && IsIndexRequest(context.Request);
         }
         catch (Exception ex)
         {
-            // Never let this step break the web client: hand the request to the server as if we weren't here.
-            _logger.LogError(ex, "Player Gestures: could not add the gesture script to index.html; serving it unchanged");
+            _logger.LogError(ex, "Player Gestures: could not check a request; leaving it alone");
+            isIndex = false;
         }
 
-        return next(context);
+        if (!isIndex)
+        {
+            await next(context).ConfigureAwait(false);
+            return;
+        }
+
+        var request = context.Request;
+        var ifNoneMatch = request.Headers.IfNoneMatch.ToString();
+        request.Headers.Remove("If-None-Match");
+        request.Headers.Remove("If-Modified-Since");
+        request.Headers.Remove("Accept-Encoding");
+
+        var response = context.Response;
+        var realBody = response.Body;
+        using var buffer = new MemoryStream();
+        response.Body = buffer;
+        try
+        {
+            await next(context).ConfigureAwait(false);
+        }
+        finally
+        {
+            response.Body = realBody;
+        }
+
+        byte[] output;
+        try
+        {
+            output = Edit(response, buffer.ToArray());
+        }
+        catch (Exception ex)
+        {
+            // Never let this step break the web client: send what the server produced.
+            _logger.LogError(ex, "Player Gestures: could not add the gesture script to index.html; sending it unchanged");
+            output = buffer.ToArray();
+        }
+
+        if (response.StatusCode == StatusCodes.Status200OK
+            && response.Headers.ETag.ToString() is { Length: > 0 } etag
+            && ifNoneMatch.Contains(etag, StringComparison.Ordinal))
+        {
+            response.StatusCode = StatusCodes.Status304NotModified;
+            response.ContentLength = null;
+            return;
+        }
+
+        response.ContentLength = output.Length;
+        await realBody.WriteAsync(output, context.RequestAborted).ConfigureAwait(false);
+    }
+
+    /// <summary>Adds the tag to a successful, uncompressed HTML page, and gives it an ETag of its own.</summary>
+    private byte[] Edit(HttpResponse response, byte[] body)
+    {
+        if (response.StatusCode != StatusCodes.Status200OK
+            || response.ContentType?.StartsWith("text/html", StringComparison.OrdinalIgnoreCase) != true
+            || response.Headers.ContentEncoding.Count > 0)
+        {
+            return body;
+        }
+
+        var html = Encoding.UTF8.GetString(body);
+        if (!html.Contains(ScriptPath, StringComparison.Ordinal))
+        {
+            var bodyEnd = html.LastIndexOf("</body>", StringComparison.OrdinalIgnoreCase);
+            if (bodyEnd < 0)
+            {
+                if (Interlocked.Exchange(ref _loggedNoBody, 1) == 0)
+                {
+                    _logger.LogWarning("Player Gestures: the web client's index.html has no </body>; gestures are off until that changes");
+                }
+
+                return body;
+            }
+
+            html = html.Insert(bodyEnd, $"<script defer src=\"{ScriptPath}?v={Uri.EscapeDataString(Version)}\"></script>");
+            if (Interlocked.Exchange(ref _loggedInjected, 1) == 0)
+            {
+                _logger.LogInformation("Player Gestures: client script injected into the web client ({Version})", Version);
+            }
+        }
+
+        var output = Encoding.UTF8.GetBytes(html);
+
+        // The page is now ours: a fresh ETag, and the same caching the server gives index.html (the browser
+        // checks back every time).
+        response.Headers.ETag = "\"wc-" + Convert.ToHexString(SHA256.HashData(output), 0, 8).ToLowerInvariant() + "\"";
+        response.Headers.Remove("Last-Modified");
+        response.Headers.CacheControl = "no-cache";
+        return output;
     }
 
     private bool IsIndexRequest(HttpRequest request)
     {
-        if (!HttpMethods.IsGet(request.Method) && !HttpMethods.IsHead(request.Method))
+        if (!HttpMethods.IsGet(request.Method) || !_appConfig.HostWebClient())
         {
             return false;
         }
 
         var path = request.Path.Value;
-        if (string.IsNullOrEmpty(path) || Plugin.Instance?.Configuration.Enabled != true || !_appConfig.HostWebClient())
+        if (string.IsNullOrEmpty(path))
         {
             return false;
         }
@@ -106,72 +189,4 @@ public class WebClientInjector : IStartupFilter
         return path.Equals(baseUrl + "/web/", StringComparison.OrdinalIgnoreCase)
             || path.Equals(baseUrl + "/web/index.html", StringComparison.OrdinalIgnoreCase);
     }
-
-    private bool TryGetInjectedIndex(out Injected injected)
-    {
-        var file = new FileInfo(Path.Combine(_appPaths.WebPath, "index.html"));
-        if (!file.Exists)
-        {
-            injected = null!;
-            return false;
-        }
-
-        var version = Plugin.Instance?.Version.ToString() ?? "0";
-        var cached = _cached;
-        if (cached is not null && cached.LastWriteUtc == file.LastWriteTimeUtc && cached.Length == file.Length && cached.Version == version)
-        {
-            injected = cached;
-            return true;
-        }
-
-        var html = File.ReadAllText(file.FullName);
-        var bodyEnd = html.LastIndexOf("</body>", StringComparison.OrdinalIgnoreCase);
-        if (bodyEnd < 0)
-        {
-            if (Interlocked.Exchange(ref _loggedNoBody, 1) == 0)
-            {
-                _logger.LogWarning("Player Gestures: the web client's index.html has no </body>; gestures are off until that changes");
-            }
-
-            injected = null!;
-            return false;
-        }
-
-        var tag = $"<script defer src=\"{ScriptPath}?v={Uri.EscapeDataString(version)}\"></script>";
-        var body = Encoding.UTF8.GetBytes(html.Insert(bodyEnd, tag));
-        var etag = "\"pg-" + Convert.ToHexString(SHA256.HashData(body), 0, 8).ToLowerInvariant() + "\"";
-        injected = new Injected(file.LastWriteTimeUtc, file.Length, version, body, etag);
-        _cached = injected;
-
-        if (Interlocked.Exchange(ref _loggedInjected, 1) == 0)
-        {
-            _logger.LogInformation("Player Gestures: client script injected into the web client ({Version})", version);
-        }
-
-        return true;
-    }
-
-    private static Task WriteAsync(HttpContext context, Injected injected)
-    {
-        var response = context.Response;
-
-        // Same caching as the server gives index.html: the browser checks back every time.
-        response.Headers.CacheControl = "no-cache";
-        response.Headers.ETag = injected.ETag;
-
-        if (context.Request.Headers.IfNoneMatch.ToString().Contains(injected.ETag, StringComparison.Ordinal))
-        {
-            response.StatusCode = StatusCodes.Status304NotModified;
-            return Task.CompletedTask;
-        }
-
-        response.StatusCode = StatusCodes.Status200OK;
-        response.ContentType = "text/html; charset=utf-8";
-        response.ContentLength = injected.Body.Length;
-        return HttpMethods.IsHead(context.Request.Method)
-            ? Task.CompletedTask
-            : response.Body.WriteAsync(injected.Body, 0, injected.Body.Length, context.RequestAborted);
-    }
-
-    private sealed record Injected(DateTime LastWriteUtc, long Length, string Version, byte[] Body, string ETag);
 }

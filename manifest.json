@@ -28,7 +28,7 @@
   {
     "guid": "9f55c839-0faf-436e-b4f2-b81e13fccc85",
     "name": "Tidy Continue Watching",
-    "description": "Shows one Continue Watching entry per show (its Next Up episode, so switching devices cannot confuse it) and hides movies already marked played. When a device left behind on another device resumes, it catches it up: to the further spot in the same video, or to the next episode you're already on.",
+    "description": "Shows one Continue Watching entry per show (its Next Up episode, so switching devices cannot confuse it) and hides movies already marked played. When a device left behind on another device resumes, it catches it up: to the further spot in the same video, or on to the next episode you're already on. In the web client this happens the moment you resume or come back to the tab, with an Undo/Back banner.",
     "overview": "One Continue Watching entry per show: its Next Up episode",
     "owner": "20015jjw",
     "category": "General",

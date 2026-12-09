@@ -33,6 +33,7 @@ public sealed class PositionTracker
     private readonly object _lock = new();
     private readonly Dictionary<(Guid User, Guid Item), Report> _latest = new();
     private readonly Dictionary<(Guid User, Guid Item, string Device), Report> _byDevice = new();
+    private readonly Dictionary<(Guid User, Guid Item), (string DeviceName, DateTime At)> _finishedBy = new();
 
     // Devices whose next unpaused report is a resume (they were paused), and catch-ups held back until the
     // player can be remote-controlled.
@@ -54,6 +55,9 @@ public sealed class PositionTracker
     /// held back and tried again on the next reports.</param>
     /// <param name="skip">Whether something else is about to move this player; record the report only.</param>
     /// <param name="now">The current time.</param>
+    /// <param name="pageScript">Whether the device runs the page script, which moves its own player. Then a
+    /// catch-up is only worked out for a start or resume (for the script to collect), and the report is
+    /// recorded as it is, since the player hasn't moved yet.</param>
     /// <returns>What to do, and why.</returns>
     public Decision Observe(
         Guid userId,
@@ -65,7 +69,8 @@ public sealed class PositionTracker
         bool isStart,
         bool canControl,
         bool skip,
-        DateTime now)
+        DateTime now,
+        bool pageScript = false)
     {
         var key = (userId, itemId, deviceId);
         lock (_lock)
@@ -106,6 +111,10 @@ public sealed class PositionTracker
             {
                 reason = "the gap to " + latest.DeviceName + " is under 15 seconds";
             }
+            else if (pageScript && !isResume)
+            {
+                reason = "the page script checks for itself when it resumes";
+            }
             else if (!canControl)
             {
                 // Don't record it: keep the old spot so the next reports can still catch up once the player
@@ -118,8 +127,11 @@ public sealed class PositionTracker
                 result = new CatchUp(latest.PositionTicks, latest.DeviceName);
                 reason = "moving it to where " + latest.DeviceName + " got to";
 
-                // Record it as already moved, so it's done once.
-                positionTicks = latest.PositionTicks;
+                // Record it as already moved, so it's done once. The page script records its own move.
+                if (!pageScript)
+                {
+                    positionTicks = latest.PositionTicks;
+                }
             }
 
             var waited = _waiting.Remove(key);
@@ -128,6 +140,87 @@ public sealed class PositionTracker
             _byDevice[key] = report;
             PruneIfDue(now);
             return new Decision(result, isResume || result is not null || waited, reason);
+        }
+    }
+
+    /// <summary>
+    /// Says, without recording anything, whether a device sitting at <paramref name="positionTicks"/> (paused,
+    /// or about to resume) is behind another device: the page script asks this when a tab comes back on
+    /// screen or resumes, which may be before the player's own report arrives.
+    /// </summary>
+    /// <param name="userId">The user.</param>
+    /// <param name="itemId">The video (its primary version).</param>
+    /// <param name="deviceId">The asking device.</param>
+    /// <param name="positionTicks">Where the asking device is.</param>
+    /// <returns>Where to move it (or null), and why.</returns>
+    public (CatchUp? CatchUp, string Reason) Peek(Guid userId, Guid itemId, string deviceId, long positionTicks)
+    {
+        lock (_lock)
+        {
+            _latest.TryGetValue((userId, itemId), out var latest);
+            _byDevice.TryGetValue((userId, itemId, deviceId), out var own);
+            if (own is null)
+            {
+                return (null, "this device hasn't played it before");
+            }
+
+            if (latest is null || latest.DeviceId == deviceId || latest.At <= own.At)
+            {
+                return (null, "no other device has played it since");
+            }
+
+            if (latest.Completed)
+            {
+                return (null, latest.DeviceName + " finished it");
+            }
+
+            if (Math.Abs(positionTicks - own.PositionTicks) > ContinuingTicks)
+            {
+                return (null, "it isn't at its own last spot (a deliberate start or seek)");
+            }
+
+            if (latest.PositionTicks - positionTicks < ThresholdTicks)
+            {
+                return (null, "the gap to " + latest.DeviceName + " is under 15 seconds");
+            }
+
+            return (new CatchUp(latest.PositionTicks, latest.DeviceName), "moving it to where " + latest.DeviceName + " got to");
+        }
+    }
+
+    /// <summary>
+    /// Records that a device has been moved to <paramref name="positionTicks"/> by the page script, so its
+    /// own reports don't count as an old spot to catch up from again.
+    /// </summary>
+    /// <param name="userId">The user.</param>
+    /// <param name="itemId">The video (its primary version).</param>
+    /// <param name="deviceId">The device.</param>
+    /// <param name="deviceName">The device's name.</param>
+    /// <param name="positionTicks">Where it was moved to.</param>
+    /// <param name="now">The current time.</param>
+    public void RecordMoved(Guid userId, Guid itemId, string deviceId, string deviceName, long positionTicks, DateTime now)
+    {
+        lock (_lock)
+        {
+            var report = new Report(deviceId, deviceName, positionTicks, now, Completed: false);
+            _latest[(userId, itemId)] = report;
+            _byDevice[(userId, itemId, deviceId)] = report;
+            _waiting.Remove((userId, itemId, deviceId));
+        }
+    }
+
+    /// <summary>
+    /// Gets the name of the device that last played a video to the end, if the plugin saw it happen.
+    /// </summary>
+    /// <param name="userId">The user.</param>
+    /// <param name="itemId">The video (its primary version).</param>
+    /// <returns>The device's name, or null.</returns>
+    public string? WhoFinished(Guid userId, Guid itemId)
+    {
+        lock (_lock)
+        {
+            // Kept apart from the latest report: the device that's behind reports on the episode too.
+            return _finishedBy.TryGetValue((userId, itemId), out var finished) ? finished.DeviceName : null;
         }
     }
 
@@ -145,6 +238,7 @@ public sealed class PositionTracker
             var key = (userId, itemId, deviceId);
             var name = _byDevice.TryGetValue(key, out var own) ? own.DeviceName : deviceId;
             var report = new Report(deviceId, name, 0, now, Completed: true);
+            _finishedBy[(userId, itemId)] = (name, now);
             _latest[(userId, itemId)] = report;
             _byDevice[key] = report;
             _waiting.Remove(key);
@@ -162,6 +256,11 @@ public sealed class PositionTracker
         foreach (var key in _latest.Where(kv => now - kv.Value.At > _forgetAfter).Select(kv => kv.Key).ToList())
         {
             _latest.Remove(key);
+        }
+
+        foreach (var key in _finishedBy.Where(kv => now - kv.Value.At > _forgetAfter).Select(kv => kv.Key).ToList())
+        {
+            _finishedBy.Remove(key);
         }
 
         foreach (var key in _byDevice.Where(kv => now - kv.Value.At > _forgetAfter).Select(kv => kv.Key).ToList())

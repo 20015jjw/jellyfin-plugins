@@ -54,7 +54,8 @@ public sealed class StaleEpisodeNudge : IHostedService
     // Per session: the queued episode to move to its saved position when it starts.
     private readonly ConcurrentDictionary<string, PendingSeek> _pendingSeeks = new(StringComparer.Ordinal);
 
-    private readonly PositionTracker _tracker = new();
+    private readonly PositionTracker _tracker;
+    private readonly ClientRegistry _clients;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="StaleEpisodeNudge"/> class.
@@ -62,16 +63,22 @@ public sealed class StaleEpisodeNudge : IHostedService
     /// <param name="sessionManager">The session manager.</param>
     /// <param name="userDataManager">The user data manager.</param>
     /// <param name="tvSeriesManager">The TV series manager, for Next Up.</param>
+    /// <param name="tracker">Where each device last played each video.</param>
+    /// <param name="clients">Which devices run the page script.</param>
     /// <param name="logger">The logger.</param>
     public StaleEpisodeNudge(
         ISessionManager sessionManager,
         IUserDataManager userDataManager,
         ITVSeriesManager tvSeriesManager,
+        PositionTracker tracker,
+        ClientRegistry clients,
         ILogger<StaleEpisodeNudge> logger)
     {
         _sessionManager = sessionManager;
         _userDataManager = userDataManager;
         _tvSeriesManager = tvSeriesManager;
+        _tracker = tracker;
+        _clients = clients;
         _logger = logger;
     }
 
@@ -128,6 +135,8 @@ public sealed class StaleEpisodeNudge : IHostedService
         }
 
         // Synchronous and in memory, so reports are taken in the order they arrive.
+        var now = DateTime.UtcNow;
+        var hasScript = _clients.IsPresent(DeviceKey(session), now);
         var aboutToBeMoved = _pendingSeeks.TryGetValue(session.Id, out var pending) && pending.ItemIds.Contains(video.Id);
         var decision = _tracker.Observe(
             e.Users[0].Id,
@@ -137,9 +146,10 @@ public sealed class StaleEpisodeNudge : IHostedService
             position,
             e.IsPaused,
             isStart,
-            canControl: session.SupportsMediaControl,
+            canControl: session.SupportsMediaControl || hasScript,
             skip: aboutToBeMoved,
-            DateTime.UtcNow);
+            now,
+            pageScript: hasScript);
 
         if (decision.Notable)
         {
@@ -155,6 +165,18 @@ public sealed class StaleEpisodeNudge : IHostedService
 
         if (decision.CatchUp is not { } catchUp)
         {
+            return;
+        }
+
+        if (hasScript)
+        {
+            // The page script moves its own player: leave the catch-up for it to collect (it may also have
+            // worked it out already, before this report arrived).
+            var kept = _clients.Offer((e.Users[0].Id, PrimaryId(video), DeviceKey(session)), catchUp, position, now);
+            _logger.LogInformation(
+                "Tidy Continue Watching: {Device} runs the page script; {What}",
+                session.DeviceName,
+                kept ? "left the move for it to collect" : "it has just moved itself");
             return;
         }
 
@@ -190,7 +212,12 @@ public sealed class StaleEpisodeNudge : IHostedService
         });
     }
 
-    private static string DeviceKey(SessionInfo session) =>
+    /// <summary>
+    /// Gets the key a device is known by: its device id, which is also what the page script's requests carry.
+    /// </summary>
+    /// <param name="session">The session.</param>
+    /// <returns>The key.</returns>
+    internal static string DeviceKey(SessionInfo session) =>
         string.IsNullOrEmpty(session.DeviceId) ? session.Id : session.DeviceId;
 
     private void Dispatch(PlaybackProgressEventArgs e, bool isStart)
@@ -273,25 +300,10 @@ public sealed class StaleEpisodeNudge : IHostedService
             return;
         }
 
-        var series = episode.Series;
-        var nextUp = series is null ? null : GetNextUp(user, series.Id);
-        string? skip = null;
-        long nextUpPosition = 0;
-        if (series is null || nextUp is null)
+        var (nextUp, nextUpPosition, skip) = FindNextUp(user, episode);
+        if (skip is null && _clients.IsPresent(DeviceKey(session), now))
         {
-            skip = "the show has no Next Up episode";
-        }
-        else if (SameEpisode(nextUp, episode))
-        {
-            skip = "it is the show's Next Up itself";
-        }
-        else if ((nextUpPosition = GetSavedPosition(user, nextUp)) <= 0)
-        {
-            skip = "Next Up " + Describe(nextUp) + " has no saved position";
-        }
-        else if (!IsImmediatelyBefore(series, user, episode, nextUp))
-        {
-            skip = "it isn't the episode right before Next Up " + Describe(nextUp);
+            skip = "it runs the page script, which moves on by itself";
         }
 
         if (skip is not null)
@@ -373,6 +385,46 @@ public sealed class StaleEpisodeNudge : IHostedService
                     FormatPosition(nextUpPosition)),
             },
             CancellationToken.None).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// For an episode you've finished: the show's Next Up episode to move on to, if it has a saved position
+    /// and comes right after this one.
+    /// </summary>
+    /// <param name="user">The user.</param>
+    /// <param name="episode">The finished episode being played.</param>
+    /// <returns>The episode and its saved position, or why there's nothing to move on to.</returns>
+    internal (BaseItem? NextUp, long PositionTicks, string? Skip) FindNextUp(User user, Episode episode)
+    {
+        if (_userDataManager.GetUserData(user, episode) is not { Played: true })
+        {
+            return (null, 0, "it isn't marked played");
+        }
+
+        var series = episode.Series;
+        var nextUp = series is null ? null : GetNextUp(user, series.Id);
+        long position;
+        if (series is null || nextUp is null)
+        {
+            return (null, 0, "the show has no Next Up episode");
+        }
+
+        if (SameEpisode(nextUp, episode))
+        {
+            return (null, 0, "it is the show's Next Up itself");
+        }
+
+        if ((position = GetSavedPosition(user, nextUp)) <= 0)
+        {
+            return (null, 0, "Next Up " + Describe(nextUp) + " has no saved position");
+        }
+
+        if (!IsImmediatelyBefore(series, user, episode, nextUp))
+        {
+            return (null, 0, "it isn't the episode right before Next Up " + Describe(nextUp));
+        }
+
+        return (nextUp, position, null);
     }
 
     private static bool IsNextInQueue(SessionInfo session, Episode current, BaseItem nextUp)
@@ -497,7 +549,12 @@ public sealed class StaleEpisodeNudge : IHostedService
         return episodeIndex >= 0 && nextUpIndex == episodeIndex + 1;
     }
 
-    private static Guid PrimaryId(BaseItem item) =>
+    /// <summary>
+    /// Gets a video's primary version, which is what positions are tracked by.
+    /// </summary>
+    /// <param name="item">The item.</param>
+    /// <returns>The id.</returns>
+    internal static Guid PrimaryId(BaseItem item) =>
         item is Video { PrimaryVersionId: { } primary } ? primary : item.Id;
 
     private static bool SameEpisode(BaseItem a, BaseItem b) => PrimaryId(a) == PrimaryId(b);
@@ -505,11 +562,21 @@ public sealed class StaleEpisodeNudge : IHostedService
     private static HashSet<Guid> VersionIds(BaseItem item) =>
         item is Video video ? video.GetAllVersions().Select(v => v.Id).Append(item.Id).ToHashSet() : [item.Id];
 
-    private static string Describe(BaseItem item) => item is Episode ep
+    /// <summary>
+    /// Gets a short name for an item, like "Friends S4E22".
+    /// </summary>
+    /// <param name="item">The item.</param>
+    /// <returns>The name.</returns>
+    internal static string Describe(BaseItem item) => item is Episode ep
         ? string.Format(CultureInfo.InvariantCulture, "{0} S{1}E{2}", ep.SeriesName, ep.ParentIndexNumber, ep.IndexNumber)
         : item.Name;
 
-    private static string FormatPosition(long ticks)
+    /// <summary>
+    /// Formats a position like 12:34 or 1:02:03.
+    /// </summary>
+    /// <param name="ticks">The position.</param>
+    /// <returns>The text.</returns>
+    internal static string FormatPosition(long ticks)
     {
         var t = TimeSpan.FromTicks(ticks);
         return t.TotalHours >= 1

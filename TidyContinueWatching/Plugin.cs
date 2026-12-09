@@ -7,7 +7,8 @@ using MediaBrowser.Model.Serialization;
 namespace Jellyfin.Plugin.TidyContinueWatching;
 
 /// <summary>
-/// Plugin entry point. The work happens in <see cref="ResumeItemsFilter"/>.
+/// Plugin entry point. The work happens in <see cref="ResumeItemsFilter"/>, <see cref="StaleEpisodeNudge"/>
+/// and the page script (<see cref="WebClientInjector"/>, <see cref="Api.TidyContinueWatchingController"/>).
 /// </summary>
 /// <remarks>
 /// Derives from the generic base class because only its constructor fills in Version and
@@ -23,7 +24,13 @@ public class Plugin : BasePlugin<PluginConfiguration>
     public Plugin(IApplicationPaths applicationPaths, IXmlSerializer xmlSerializer)
         : base(applicationPaths, xmlSerializer)
     {
+        Instance = this;
     }
+
+    /// <summary>
+    /// Gets the current plugin instance.
+    /// </summary>
+    public static Plugin? Instance { get; private set; }
 
     /// <inheritdoc />
     public override string Name => "Tidy Continue Watching";

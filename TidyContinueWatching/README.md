@@ -17,29 +17,44 @@ Cleans up the **Continue Watching** row:
 Players keep reporting their position while paused (the web client every 10 seconds), so a tab left
 paused on one device keeps overwriting the newer position from the device you actually watched on. The
 plugin remembers where each device last *played* each video (paused reports don't count) and helps the
-stale device catch up:
+stale device catch up.
 
-- **Same episode or movie:** if a device resumes from its own old spot while another device has since
-  played at least 15 seconds further, it's moved there, with a toast: *"Jumped to 3:18, where you got to
-  on Chrome."* Starting over, seeking somewhere else, or a device that never played it is left alone.
-- **An episode you already finished:** if it's the one right before the show's Next Up, which has
-  progress, the device gets a dialog (*"Friends S4E22 is at 12:34 on another device. Press Next ⏭ (or
-  Shift+N) to jump there."*) every time it starts or resumes that episode. It's a dialog rather than a toast
-  because a toast covers the player's Next button; tap outside it or **Got It** to close it. The player's **Next** button, and the **Up Next**
-  popup near the end, go to that episode, and it starts at the saved position rather than 0:00. (The web
-  player already queues the following episodes when auto-play is on; the plugin queues it only when it
-  isn't already next.)
+**In the web client** (browsers, and apps that show the web client), a small script the plugin adds to the
+page asks the plugin itself, at the moments that matter:
 
-The same-episode jump happens once per resume. Only players that accept remote control are moved (the web client does; native
-apps vary). A browser tab that was off screen (Safari on iPad, for one) needs a few seconds to reconnect
-before it can be controlled, so the plugin keeps trying for up to a minute after you resume. The plugin's
-memory of positions starts empty after a server restart.
+- **You resume, or start, a video another device got further in** (15 seconds or more, and you're
+  resuming from this device's own last spot): it jumps there, with a banner at the top: *"Jumped to 23:45,
+  where you got to on Chrome. [Undo]"*.
+- **A tab comes back on screen with a video paused** that another device got further in: it moves there
+  straight away, still paused (*"Updated to 23:45, …"*), so the old tab can't overwrite the newer
+  position.
+- **You resume an episode you already finished elsewhere**, and it's the one right before the show's Next
+  Up, which has progress: it moves on to that episode at its saved spot, with *"Moved on to Friends S4E23
+  at 12:34: you finished Friends S4E22 on Chrome. [Back]"*. **Back** returns to where you were and stays.
 
-Each time a player starts or resumes, the server log gets one `Tidy Continue Watching:` line saying
-whether it was moved and why.
+Each banner shows for 10 seconds and doesn't block anything. The script asks over plain HTTP, so it works
+the moment a tab is back, without waiting for the tab's connection to the server to come back (which
+could take minutes on an iPad). Moves go through the web client's own playback manager, so the next
+episode starts straight at its saved spot. (The script finds the playback manager inside the page; if a
+Jellyfin update makes that impossible, it falls back to the position slider and to a play command from
+the server.)
 
-It changes what the server returns for Continue Watching, so it works the same in the web
-client, the TV apps and the mobile apps. Nothing in the database is changed: disable or
+**Other players** (native and TV apps) get the server-side version:
+
+- **Same episode or movie:** the server moves the player there, with a toast: *"Jumped to 3:18, where you
+  got to on Chrome."* This needs the player to accept remote control; the plugin keeps trying for up to a
+  minute after you resume while it reconnects.
+- **An episode you already finished:** a dialog (*"Friends S4E23 is at 12:34 on another device. Press Next
+  ⏭ to jump there."*), with the episode queued next so the player's Next button goes there and starts at
+  the saved position.
+
+The plugin's memory of positions starts empty after a server restart.
+
+Each time a player starts or resumes, or the script asks, the server log gets one `Tidy Continue Watching:`
+line saying what it did and why.
+
+The Continue Watching part changes what the server returns, so it works the same in the web client, the
+TV apps and the mobile apps. Nothing in the database is changed: disable or
 uninstall the plugin and the row is back to normal.
 
 ## Install
@@ -56,6 +71,10 @@ A global MVC action filter wraps the resume-items endpoints (`/UserItems/Resume`
 `/Users/{userId}/Items/Resume`). It asks the server for the whole resumable list (up to 1000
 items), keeps each series' Next Up episode (asking Jellyfin's own Next Up logic) and drops played
 movies, then applies the client's own `startIndex` and `limit`. If anything goes wrong, the server's original list is returned.
+
+The page script is added to the web client's `index.html` as the server sends it (the file on disk isn't
+changed) and served from `/TidyContinueWatching/client.js`. The server logs `Tidy Continue Watching:
+client script injected into the web client (<version>)` when it starts sending it.
 
 ## Build and release
 
