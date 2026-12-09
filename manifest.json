@@ -118,6 +118,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "1.2.1.0",
+        "changelog": "Debug panel: ?pgdebug=1 now works anywhere in the address (including after the #), and ?pgdebug=0 turns it off straight away.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/20015jjw/jellyfin-plugins/releases/download/PlayerGestures-v1.2.1.0/player-gestures_1.2.1.0.zip",
+        "checksum": "c08dc278444dc7776d6454e612e72ee6",
+        "timestamp": "2026-12-09T06:08:28Z"
+      },
+      {
         "version": "1.2.0.0",
         "changelog": "Touch swipes start reliably (any speed, within 45\u00b0, even after resting) and keep tracking on iPad; a cancelled swipe still seeks; ?pgdebug=1 shows a touch debug panel.",
         "targetAbi": "12.4.0.0",
