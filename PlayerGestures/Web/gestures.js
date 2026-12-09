@@ -33,8 +33,9 @@
     const TAP_MOVE_PX = 12;        // a finger may drift this far and still count as a tap
     const DOUBLE_TAP_MS = 300;     // longest gap between the taps of a double-tap
     const SKIP_COMMIT_MS = 700;    // after the last skip tap, wait this long and then seek once
-    const HOLD_MS = 450;           // press this long without moving to speed up
-    const SWIPE_START_PX = 18;     // sideways movement that starts a scrub
+    const HOLD_MS = 500;           // press this long without moving to speed up
+    const SWIPE_START_PX = 14;     // sideways movement that starts a scrub (more than it moved up or down)
+    const VERTICAL_PX = 40;        // clearly up or down: not a scrub
     const PINCH_OUT = 1.25;        // fingers this much further apart: fullscreen
     const PINCH_IN = 0.8;          // this much closer: leave fullscreen
     const PREVIEW_WIDTH = 240;     // CSS pixels
@@ -45,7 +46,16 @@
     ].join(',');
     const SETTINGS_MENU_IDS = ['aspectratio', 'playbackrate', 'quality', 'repeatmode', 'suboffset', 'stats'];
 
-    const log = (...args) => console.info('[Player Gestures]', ...args);
+    const debugOn = /[?&]pgdebug=1/.test(location.search) || localStorage.getItem('playerGesturesDebug') === '1';
+    if (/[?&]pgdebug=1/.test(location.search)) {
+        localStorage.setItem('playerGesturesDebug', '1');
+    } else if (/[?&]pgdebug=0/.test(location.search)) {
+        localStorage.removeItem('playerGesturesDebug');
+    }
+    const log = (...args) => {
+        console.info('[Player Gestures]', ...args);
+        debug(args.map(String).join(' '));
+    };
     const doubleTapOn = config.skipSeconds > 0 || config.doubleTapMiddlePlayPause;
 
     let touch = null;       // the finger currently down: { id, x0, y0, view, mode, holdTimer, ... }
@@ -339,6 +349,7 @@
 
     function startScrub(t) {
         t.mode = 'scrub';
+        debug(`scrub starts after ${t.moves} moves`);
         t.info = null;
         t.startSeconds = null;
         nowPlaying().then((info) => {
@@ -376,13 +387,17 @@
 
     function endTouch(t, lifted) {
         clearTimeout(t.holdTimer);
+        debug(`${lifted ? 'up' : 'CANCEL'} mode=${t.mode} dx=${Math.round(t.dx || 0)} dy=${Math.round(t.dy || 0)} moves=${t.moves || 0}`);
         if (t.mode === 'hold') {
             endHold(t);
         } else if (t.mode === 'scrub') {
-            if (lifted) {
-                endScrub(t);
-            } else {
-                hideScrub(0);
+            // Even if the browser cancelled the touch, go where the timeline showed.
+            endScrub(t);
+        } else if (t.mode === 'pending' && t.moved) {
+            // Moved too far for a tap without becoming a swipe: nothing, except that a slightly
+            // sloppy mouse click is still a click.
+            if (lifted && t.mouse && Math.hypot(t.dx, t.dy) < 40) {
+                replayClick(t.view);
             }
         } else if (t.mode === 'pending' && lifted) {
             if (t.mouse) {
@@ -390,8 +405,6 @@
             } else {
                 onTap(t.x, t.view);
             }
-        } else if (t.mode === 'moved' && lifted && t.mouse && Math.hypot(t.dx, t.dy) < 40) {
-            replayClick(t.view); // a slightly sloppy click is still a click
         }
     }
 
@@ -423,7 +436,8 @@
                 touch = { id: e.pointerId, mode: 'ignored' };
                 return;
             }
-            touch = { id: e.pointerId, mouse, x0: e.clientX, y0: e.clientY, x: e.clientX, dx: 0, dy: 0, view, mode: 'pending', holdTimer: 0 };
+            touch = { id: e.pointerId, mouse, x0: e.clientX, y0: e.clientY, x: e.clientX, dx: 0, dy: 0, view, mode: 'pending', moved: false, moves: 0, holdTimer: 0 };
+            debug(`down ${e.pointerType} on ${describe(e.target)}`);
             if (config.holdToSpeedUp) {
                 touch.holdTimer = setTimeout(startHold, HOLD_MS);
             }
@@ -444,14 +458,28 @@
             t.x = e.clientX;
             t.dx = dx;
             t.dy = dy;
-            if (t.mode === 'pending' && Math.hypot(dx, dy) > TAP_MOVE_PX) {
-                clearTimeout(t.holdTimer);
-                const sideways = Math.abs(dx) > SWIPE_START_PX && Math.abs(dx) > Math.abs(dy) * 1.5;
-                if (config.swipeToScrub && sideways && positionSlider(t.view)) {
+            t.moves += 1;
+            const canScrub = config.swipeToScrub && positionSlider(t.view);
+            // Sideways means it went further sideways than up or down (within 45°), checked on every
+            // move until the finger is clearly going up or down, so speed and a slightly crooked
+            // start don't matter.
+            const sideways = Math.abs(dx) >= SWIPE_START_PX && Math.abs(dx) > Math.abs(dy);
+            if (t.mode === 'pending') {
+                if (Math.hypot(dx, dy) > TAP_MOVE_PX) {
+                    t.moved = true;
+                    clearTimeout(t.holdTimer);
+                }
+                if (canScrub && sideways) {
                     startScrub(t);
-                } else {
+                } else if (Math.abs(dy) > VERTICAL_PX && Math.abs(dy) > Math.abs(dx) * 2) {
                     t.mode = 'moved';
                 }
+            } else if (t.mode === 'hold' && canScrub && Math.abs(dx) >= 2 * SWIPE_START_PX && Math.abs(dx) > Math.abs(dy)) {
+                // Rested a moment, then swiped: that's a scrub after all.
+                endHold(t);
+                t.x0 = e.clientX; // count from here, not from where the finger rested
+                t.dx = 0;
+                startScrub(t);
             } else if (t.mode === 'scrub') {
                 updateScrub(t);
             }
@@ -588,6 +616,7 @@
                 return;
             }
             e.preventDefault();
+            videoTouches = true;
             if (e.touches.length === 2 && config.pinchForFullscreen) {
                 const d = fingerDistance(e.touches);
                 pinch = { d0: d, d, view };
@@ -599,14 +628,21 @@
         }
     }, { capture: true, passive: false });
 
+    let videoTouches = false; // a touch that started on the video is still down
+
     document.addEventListener('touchmove', (e) => {
         if (pinch && e.touches.length >= 2) {
             pinch.d = fingerDistance(e.touches);
-            e.preventDefault();
+        }
+        if (videoTouches) {
+            e.preventDefault(); // don't let the browser take the touch over as a scroll
         }
     }, { capture: true, passive: false });
 
     function onTouchEnd(e) {
+        if (e.touches.length === 0) {
+            videoTouches = false;
+        }
         const p = pinch;
         if (!p || e.touches.length >= 2) {
             return;
@@ -634,6 +670,79 @@
             }
         }, { capture: true, passive: false });
     });
+
+    // ---- touch layer -----------------------------------------------------------------------------------
+    //
+    // iPad Safari takes a moving finger over as a scroll (and cancels its pointer events) unless the
+    // element under it has touch-action: none; preventDefault alone doesn't reliably stop that. A finger
+    // on the video lands on the player page itself, which also holds the control bar, so the page can't
+    // get touch-action: none. Instead a transparent layer goes in as the page's first child: it covers
+    // the bare video area, and the control bar, Up Next and SyncPlay icon (all positioned, and later in
+    // the page) stay above it.
+
+    function addTouchLayer() {
+        const view = document.querySelector('#videoOsdPage');
+        if (view && !view.querySelector(':scope > .pg-layer')) {
+            const layer = document.createElement('div');
+            layer.className = 'pg-layer';
+            layer.style.cssText = 'position:absolute;inset:0;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;';
+            view.insertBefore(layer, view.firstChild);
+        }
+        // The video itself has no controls in it, so it can have touch-action: none directly.
+        const container = document.querySelector('.videoPlayerContainer');
+        if (container && container.style.touchAction !== 'none') {
+            container.style.touchAction = 'none';
+        }
+    }
+
+    new MutationObserver(() => {
+        try {
+            addTouchLayer();
+        } catch (err) {
+            // not essential
+        }
+    }).observe(document.body, { childList: true, subtree: true });
+    addTouchLayer();
+
+    // Jellyfin only toggles fullscreen on a double-click aimed at the page itself, so pass the layer's on.
+    document.addEventListener('dblclick', (e) => {
+        if (e.isTrusted && e.target instanceof Element && e.target.classList.contains('pg-layer')) {
+            e.stopPropagation();
+            const view = e.target.parentElement;
+            view.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, clientX: e.clientX, clientY: e.clientY }));
+        }
+    }, true);
+
+    // ---- debug panel (?pgdebug=1 in the address turns it on, ?pgdebug=0 off) ----------------------------
+
+    let debugPanel = null;
+    const debugLines = [];
+
+    function describe(el) {
+        return el instanceof Element ? el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (el.classList[0] ? '.' + el.classList[0] : '') : String(el);
+    }
+
+    function debug(text) {
+        if (!debugOn || !document.body) {
+            return;
+        }
+        if (!debugPanel) {
+            debugPanel = document.createElement('div');
+            debugPanel.style.cssText = 'position:fixed;left:8px;top:72px;z-index:2147483001;pointer-events:none;'
+                + 'background:rgba(0,0,0,.7);color:#7f7;font:11px/1.35 ui-monospace,Menlo,monospace;padding:6px 8px;'
+                + 'border-radius:6px;max-width:60vw;white-space:pre;';
+        }
+        const fs = document.fullscreenElement || document.webkitFullscreenElement;
+        const parent = fs && fs !== document.documentElement ? fs : document.body;
+        if (debugPanel.parentNode !== parent) {
+            parent.appendChild(debugPanel);
+        }
+        debugLines.push(`${(performance.now() / 1000).toFixed(1)} ${text}`);
+        while (debugLines.length > 12) {
+            debugLines.shift();
+        }
+        debugPanel.textContent = 'Player Gestures ' + config.version + '\n' + debugLines.join('\n');
+    }
 
     // ---- autoplay row in the player's settings menu -----------------------------------------------------
 

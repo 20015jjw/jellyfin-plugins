@@ -63,6 +63,13 @@ may stop working until the plugin is updated, but the player itself keeps workin
 This only works when Jellyfin serves the web client itself (the default). If a reverse proxy serves the
 web client's files directly, the tag isn't added.
 
+## Troubleshooting
+
+Add `?pgdebug=1` to the address (for example `https://your-server/web/?pgdebug=1`) to show a small panel
+listing the last touches and what the script made of them: where each one landed, whether it became a
+tap, swipe or hold, and whether the browser cancelled it. It stays on in that browser until you open
+`?pgdebug=0`.
+
 ## Install
 
 In Jellyfin: **Dashboard > Plugins > Repositories > add**
