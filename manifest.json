@@ -142,6 +142,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "1.4.1.0",
+        "changelog": "Internal: injection code shared with the other plugin; no visible changes",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/20015jjw/jellyfin-plugins/releases/download/PlayerGestures-v1.4.1.0/player-gestures_1.4.1.0.zip",
+        "checksum": "cabfc4d6526e89d9aea5d27197200d35",
+        "timestamp": "2026-12-09T08:16:06Z"
+      },
+      {
         "version": "1.4.0.0",
         "changelog": "Skips, swipes and scrubs seek through the web client's playback manager to the exact second, with no server lookup before the first gesture; falls back to the position slider.",
         "targetAbi": "12.4.0.0",
