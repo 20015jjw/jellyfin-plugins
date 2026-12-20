@@ -3,7 +3,8 @@
 // Served by the plugin with TIDY_CONTINUE_WATCHING_CONFIG defined in front of it. It asks the plugin over
 // plain HTTP whether this device is behind another one, at the moments that matter:
 // - a video starts or resumes: if another device got further in it, jump there (with Undo); if it's an
-//   episode already finished elsewhere, move on to the next one at its saved spot (with Back);
+//   episode already finished elsewhere, move on to the next one at its saved spot, or from the start if
+//   another device finished this one while this tab sat partway through it (with Back);
 // - the tab comes back on screen with a video paused: if another device got further in it, move there
 //   while still paused, so the old tab can't overwrite the newer position.
 // It says hello to the plugin so the server stops pushing the same moves over the websocket, which
@@ -157,13 +158,14 @@
                     seek(now.ticks, now.runtimeTicks);
                 });
             }
-        } else if (action === 'next' && target) {
+        } else if (action === 'next' && pick(result, 'ItemId')) {
             busyUntil = Date.now() + 15000;
             const nextId = pick(result, 'ItemId');
             const nextName = pick(result, 'ItemName');
             const finished = pick(result, 'FinishedName');
-            if (await playItem(nextId, target, now.serverId)) {
-                showBanner(`Moved on to ${nextName} at ${formatTicks(target)}: you finished ${finished}${from ? ' on ' + from : ''}.`, 'Back', () => {
+            const at = target ? ` at ${formatTicks(target)}` : '';
+            if (await playItem(nextId, target || 0, now.serverId)) {
+                showBanner(`Moved on to ${nextName}${at}: you finished ${finished}${from ? ' on ' + from : ''}.`, 'Back', () => {
                     keepPlaying.add(now.itemId);
                     busyUntil = Date.now() + 15000;
                     playItem(now.itemId, now.ticks, now.serverId);
@@ -171,7 +173,10 @@
             } else {
                 // Not connected and no playback manager: offer the episode's page instead.
                 busyUntil = 0;
-                showBanner(`${nextName} is at ${formatTicks(target)}${from ? ' on ' + from : ''}.`, 'Open', () => {
+                const text = target
+                    ? `${nextName} is at ${formatTicks(target)}${from ? ' on ' + from : ''}.`
+                    : `You finished ${finished}${from ? ' on ' + from : ''}; ${nextName} is next.`;
+                showBanner(text, 'Open', () => {
                     location.hash = '#/details?id=' + nextId;
                 });
             }

@@ -35,6 +35,10 @@ public sealed class PositionTracker
     private readonly Dictionary<(Guid User, Guid Item, string Device), Report> _byDevice = new();
     private readonly Dictionary<(Guid User, Guid Item), (string DeviceName, DateTime At)> _finishedBy = new();
 
+    // Devices that were partway through a video when another device finished it, noticed when they resumed.
+    // Kept apart because the resume report itself replaces the latest report (the finish) straight away.
+    private readonly Dictionary<(Guid User, Guid Item, string Device), FinishedAway> _finishedAway = new();
+
     // Devices whose next unpaused report is a resume (they were paused), and catch-ups held back until the
     // player can be remote-controlled.
     private readonly HashSet<(Guid User, Guid Item, string Device)> _resuming = new();
@@ -102,6 +106,11 @@ public sealed class PositionTracker
             else if (latest.Completed)
             {
                 reason = latest.DeviceName + " finished it";
+                if (Math.Abs(positionTicks - own.PositionTicks) <= ContinuingTicks
+                    && !(_finishedAway.TryGetValue(key, out var away) && away.FinishedAt == latest.At))
+                {
+                    _finishedAway[key] = new FinishedAway(latest.DeviceName, own.PositionTicks, latest.At, MovedOn: false);
+                }
             }
             else if (Math.Abs(positionTicks - own.PositionTicks) > ContinuingTicks)
             {
@@ -239,6 +248,62 @@ public sealed class PositionTracker
     }
 
     /// <summary>
+    /// Says whether another device finished a video while this device was partway through it, and this
+    /// device is now continuing from its own spot (not starting it over): then it's behind, even if the
+    /// next episode has no saved position yet.
+    /// </summary>
+    /// <param name="userId">The user.</param>
+    /// <param name="itemId">The video (its primary version).</param>
+    /// <param name="deviceId">The asking device.</param>
+    /// <param name="positionTicks">Where the asking device is.</param>
+    /// <returns>The name of the device that finished it, or null.</returns>
+    public string? FinishedElsewhere(Guid userId, Guid itemId, string deviceId, long positionTicks)
+    {
+        var key = (userId, itemId, deviceId);
+        lock (_lock)
+        {
+            _finishedAway.TryGetValue(key, out var away);
+
+            // Not yet seen by a resume report (the script usually asks first): the latest report is the finish.
+            if (_latest.TryGetValue((userId, itemId), out var latest)
+                && latest.Completed
+                && latest.DeviceId != deviceId
+                && _byDevice.TryGetValue(key, out var own)
+                && own.At < latest.At
+                && Math.Abs(positionTicks - own.PositionTicks) <= ContinuingTicks)
+            {
+                return away is { MovedOn: true } && away.FinishedAt == latest.At ? null : latest.DeviceName;
+            }
+
+            return away is { MovedOn: false } && Math.Abs(positionTicks - away.OwnTicks) <= ContinuingTicks
+                ? away.DeviceName
+                : null;
+        }
+    }
+
+    /// <summary>
+    /// Records that a device was moved on from a video another device finished, so that's done once.
+    /// </summary>
+    /// <param name="userId">The user.</param>
+    /// <param name="itemId">The video (its primary version).</param>
+    /// <param name="deviceId">The device.</param>
+    public void MovedOn(Guid userId, Guid itemId, string deviceId)
+    {
+        var key = (userId, itemId, deviceId);
+        lock (_lock)
+        {
+            if (_latest.TryGetValue((userId, itemId), out var latest) && latest.Completed && latest.DeviceId != deviceId)
+            {
+                _finishedAway[key] = new FinishedAway(latest.DeviceName, 0, latest.At, MovedOn: true);
+            }
+            else if (_finishedAway.TryGetValue(key, out var away))
+            {
+                _finishedAway[key] = away with { MovedOn = true };
+            }
+        }
+    }
+
+    /// <summary>
     /// Gets the name of the device that last played a video to the end, if the plugin saw it happen.
     /// </summary>
     /// <param name="userId">The user.</param>
@@ -271,6 +336,7 @@ public sealed class PositionTracker
             _latest[(userId, itemId)] = report;
             _byDevice[key] = report;
             _waiting.Remove(key);
+            _finishedAway.Remove(key);
         }
     }
 
@@ -290,6 +356,11 @@ public sealed class PositionTracker
         foreach (var key in _finishedBy.Where(kv => now - kv.Value.At > _forgetAfter).Select(kv => kv.Key).ToList())
         {
             _finishedBy.Remove(key);
+        }
+
+        foreach (var key in _finishedAway.Where(kv => now - kv.Value.FinishedAt > _forgetAfter).Select(kv => kv.Key).ToList())
+        {
+            _finishedAway.Remove(key);
         }
 
         foreach (var key in _byDevice.Where(kv => now - kv.Value.At > _forgetAfter).Select(kv => kv.Key).ToList())
@@ -323,4 +394,6 @@ public sealed class PositionTracker
     }
 
     private sealed record Report(string DeviceId, string DeviceName, long PositionTicks, DateTime At, bool Completed);
+
+    private sealed record FinishedAway(string DeviceName, long OwnTicks, DateTime FinishedAt, bool MovedOn);
 }

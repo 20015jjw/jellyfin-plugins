@@ -119,13 +119,17 @@ public class TidyContinueWatchingController : ControllerBase
         CheckResult result;
         string reason;
 
+        var deviceId = auth.DeviceId ?? string.Empty;
+        var primaryId = StaleEpisodeNudge.PrimaryId(video);
+        var finishedElsewhere = onResume ? _tracker.FinishedElsewhere(user.Id, primaryId, deviceId, positionTicks) : null;
         var (nextUp, nextUpPosition, skip) = onResume && video is Episode episode
-            ? _nudge.FindNextUp(user, episode)
+            ? _nudge.FindNextUp(user, episode, finishedElsewhere is not null)
             : (null, 0L, "not an episode being resumed");
 
         if (nextUp is not null)
         {
-            var finishedOn = _tracker.WhoFinished(user.Id, StaleEpisodeNudge.PrimaryId(video));
+            _tracker.MovedOn(user.Id, primaryId, deviceId);
+            var finishedOn = finishedElsewhere ?? _tracker.WhoFinished(user.Id, primaryId);
             result = new CheckResult(
                 "next",
                 null,
@@ -134,11 +138,13 @@ public class TidyContinueWatchingController : ControllerBase
                 nextUp.Id.ToString("N"),
                 StaleEpisodeNudge.Describe(nextUp),
                 StaleEpisodeNudge.Describe(video));
-            reason = "moving on to " + StaleEpisodeNudge.Describe(nextUp) + " at " + StaleEpisodeNudge.FormatPosition(nextUpPosition);
+            reason = "moving on to " + StaleEpisodeNudge.Describe(nextUp) + (nextUpPosition > 0
+                ? " at " + StaleEpisodeNudge.FormatPosition(nextUpPosition)
+                : " from the start (" + (finishedOn ?? "another device") + " finished this one while this device was partway through it)");
         }
         else
         {
-            var key = (user.Id, StaleEpisodeNudge.PrimaryId(video), auth.DeviceId ?? string.Empty);
+            var key = (user.Id, primaryId, deviceId);
 
             // What the tracker says now, unless this device's resume report got here first (then the tracker has
             // it as the latest, and the move it worked out from that report is waiting).

@@ -388,13 +388,16 @@ public sealed class StaleEpisodeNudge : IHostedService
     }
 
     /// <summary>
-    /// For an episode you've finished: the show's Next Up episode to move on to, if it has a saved position
-    /// and comes right after this one.
+    /// For an episode you've finished: the show's Next Up episode to move on to, if it comes right after this
+    /// one and has a saved position (or, with <paramref name="finishedElsewhere"/>, even without one: then
+    /// it starts from the beginning).
     /// </summary>
     /// <param name="user">The user.</param>
-    /// <param name="episode">The finished episode being played.</param>
-    /// <returns>The episode and its saved position, or why there's nothing to move on to.</returns>
-    internal (BaseItem? NextUp, long PositionTicks, string? Skip) FindNextUp(User user, Episode episode)
+    /// <param name="episode">The finished episode a player is on.</param>
+    /// <param name="finishedElsewhere">Whether another device finished this episode while the player was
+    /// partway through it, so it's behind even if the next episode hasn't been started.</param>
+    /// <returns>The episode and where to start it, or why not.</returns>
+    internal (BaseItem? NextUp, long PositionTicks, string? Skip) FindNextUp(User user, Episode episode, bool finishedElsewhere = false)
     {
         if (_userDataManager.GetUserData(user, episode) is not { Played: true })
         {
@@ -414,9 +417,9 @@ public sealed class StaleEpisodeNudge : IHostedService
             return (null, 0, "it is the show's Next Up itself");
         }
 
-        if ((position = GetSavedPosition(user, nextUp)) <= 0)
+        if ((position = GetSavedPosition(user, nextUp)) <= 0 && !finishedElsewhere)
         {
-            return (null, 0, "Next Up " + Describe(nextUp) + " has no saved position");
+            return (null, 0, "Next Up " + Describe(nextUp) + " has no saved position, and no other device finished this one while this device was partway through it");
         }
 
         if (!IsImmediatelyBefore(series, user, episode, nextUp))

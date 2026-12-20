@@ -29,8 +29,12 @@ page asks the plugin itself, at the moments that matter:
   straight away, still paused (*"Updated to 23:45, …"*), so the old tab can't overwrite the newer
   position.
 - **You resume an episode you already finished elsewhere**, and it's the one right before the show's Next
-  Up, which has progress: it moves on to that episode at its saved spot, with *"Moved on to Friends S4E23
-  at 12:34: you finished Friends S4E22 on Chrome. [Back]"*. **Back** returns to where you were and stays.
+  Up: it moves on to that episode, with *"Moved on to Friends S4E23 at 12:34: you finished Friends S4E22
+  on Chrome. [Back]"*. **Back** returns to where you were and stays. It starts at the next episode's saved
+  spot. If that episode has none yet (you stopped after the finished one, or Jellyfin hadn't saved a spot
+  yet because you'd watched only the first few percent), it starts from the beginning. But it does that only
+  when this device was partway through the episode when the other device finished it, so starting a
+  finished episode over on purpose isn't interrupted.
 
 Each banner shows for 10 seconds and doesn't block anything. The script asks over plain HTTP, so it works
 the moment a tab is back, without waiting for the tab's connection to the server to come back (which
