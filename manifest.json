@@ -150,6 +150,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "1.5.0.0",
+        "changelog": "After a touch swipe, the timeline stays up for a moment: tap it to jump there, or drag along it like a slider.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/20015jjw/jellyfin-plugins/releases/download/PlayerGestures-v1.5.0.0/player-gestures_1.5.0.0.zip",
+        "checksum": "80700d1e0173171b854aaedf2d5f97be",
+        "timestamp": "2026-12-20T23:40:02Z"
+      },
+      {
         "version": "1.4.1.0",
         "changelog": "Internal: injection code shared with the other plugin; no visible changes",
         "targetAbi": "12.4.0.0",
