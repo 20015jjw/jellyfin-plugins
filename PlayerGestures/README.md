@@ -11,6 +11,7 @@ in apps that show the web client. On its own, the player only shows or hides its
 | Double-tap left / right | Skips back / forward 10 s; each further tap on the same side adds 10 s more |
 | Double-tap the middle | Plays or pauses |
 | Swipe sideways | Scrubs: a swipe across the whole screen moves 2 minutes. While you swipe, a timeline shows where you'll land, with a preview frame and the chapter name |
+| Tap or drag the timeline | After a swipe the timeline stays up for 2.5 s. Tap it to jump to that spot, or drag along it like a slider, with the same preview. A touch anywhere else puts it away |
 | Hold | Plays at 2× until you lift your finger (only while playing) |
 | Spread two fingers / pinch | Enters / leaves fullscreen |
 

@@ -40,9 +40,11 @@
     const PINCH_IN = 0.8;          // this much closer: leave fullscreen
     const PREVIEW_WIDTH = 240;     // CSS pixels
     const WHEEL_END_MS = 350;      // a trackpad swipe is over when no scroll event came for this long
+    const BAR_LINGER_MS = 2500;    // after a touch swipe, the timeline stays up this long to be tapped or dragged
     const NOT_VIDEO_AREA = [
         '.videoOsdBottom', '.upNextContainer', '.osdControls', '.skinHeader', '.syncPlayContainer',
         'button', 'input', 'select', 'textarea', 'a', '[role="button"]', '.dialogContainer', '.actionSheet',
+        '.pg-overlay',
     ].join(',');
     const SETTINGS_MENU_IDS = ['aspectratio', 'playbackrate', 'quality', 'repeatmode', 'suboffset', 'stats'];
 
@@ -442,11 +444,14 @@
 
     function endScrub(t) {
         const target = scrubTarget(t);
-        if (target !== null && Math.abs(t.delta) >= 1) {
+        const moved = target !== null && Math.abs(t.delta) >= 1;
+        if (moved) {
             seekTo(t.view, target, t.info.runtime);
-            hideScrub(500);
+        }
+        if (!t.mouse && target !== null && offerBar(t.info)) {
+            hideScrub(BAR_LINGER_MS);
         } else {
-            hideScrub(0);
+            hideScrub(moved ? 500 : 0);
         }
     }
 
@@ -477,6 +482,9 @@
 
     document.addEventListener('pointerdown', (e) => {
         const mouse = e.pointerType === 'mouse';
+        if (bar && e.isTrusted && !(e.target instanceof Element && e.target.closest('.pg-hit'))) {
+            hideScrub(0); // touched somewhere else: put the lingering timeline away
+        }
         if (!e.isTrusted || !(e.pointerType === 'touch' || (mouse && config.mouseGestures && e.button === 0))) {
             return; // Pen and other buttons as before; our own replayed taps and clicks go through to Jellyfin.
         }
@@ -939,7 +947,11 @@
 .pg-scrub { position: absolute; left: 6%; right: 6%; bottom: max(9%, calc(env(safe-area-inset-bottom) + 2em));
   opacity: 0; transition: opacity .2s; font-variant-numeric: tabular-nums; }
 .pg-track { position: relative; height: 5px; border-radius: 3px; background: rgba(255,255,255,.3);
-  box-shadow: 0 0 6px rgba(0,0,0,.5); }
+  box-shadow: 0 0 6px rgba(0,0,0,.5); transition: height .15s; }
+.pg-hit { position: absolute; left: -14px; right: -14px; top: -24px; bottom: -24px; touch-action: none;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.pg-scrub.pg-live.pg-show .pg-hit { pointer-events: auto; }
+.pg-scrub.pg-live .pg-track { height: 7px; }
 .pg-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: #00a4dc; }
 .pg-origin { position: absolute; top: -4px; width: 2px; height: 13px; margin-left: -1px; background: rgba(255,255,255,.8); }
 .pg-knob { position: absolute; top: 50%; width: 15px; height: 15px; margin: -7.5px 0 0 -7.5px; border-radius: 50%;
@@ -963,7 +975,9 @@
                 + '<div class="pg-pill"></div><div class="pg-center"></div>'
                 + '<div class="pg-scrub"><div class="pg-preview"><div class="pg-thumb"></div>'
                 + '<div class="pg-chapter"></div><div class="pg-label"></div></div>'
-                + '<div class="pg-track"><div class="pg-fill"></div><div class="pg-origin"></div><div class="pg-knob"></div></div></div>';
+                + '<div class="pg-track"><div class="pg-fill"></div><div class="pg-origin"></div><div class="pg-knob"></div>'
+                + '<div class="pg-hit"></div></div></div>';
+            addBarInput(overlay.querySelector('.pg-hit'));
         }
         // In fullscreen, only the fullscreen element and what's inside it is drawn.
         const fs = document.fullscreenElement || document.webkitFullscreenElement;
@@ -1015,6 +1029,7 @@
         const slider = bar && bar.querySelector('.osdPositionSlider');
         const sliderRect = slider && !bar.classList.contains('videoOsdBottom-hidden') && slider.getBoundingClientRect();
         const onSlider = !!(sliderRect && sliderRect.width > 0);
+        scrubOnSlider = onSlider;
         o.querySelector('.pg-track').style.visibility = onSlider ? 'hidden' : '';
         scrub.style.left = onSlider ? sliderRect.left + 'px' : '';
         scrub.style.right = onSlider ? (window.innerWidth - sliderRect.right) + 'px' : '';
@@ -1098,7 +1113,92 @@
     }
 
     function hideScrub(ms) {
-        later('scrub', ms, () => overlay && overlay.querySelector('.pg-scrub').classList.remove('pg-show'));
+        later('scrub', ms, () => {
+            if (barDrag) {
+                return; // a finger is on it; it's hidden after that finger lifts
+            }
+            bar = null;
+            if (overlay) {
+                overlay.querySelector('.pg-scrub').classList.remove('pg-show', 'pg-live');
+            }
+        });
+    }
+
+    // ---- the timeline, once a swipe is over ---------------------------------------------------------------
+    //
+    // After a touch swipe the timeline stays up for a moment and works like a slider: tap it to go there, or
+    // put a finger on it and drag, with the same preview. It sits outside the player page, so Jellyfin never
+    // sees these touches. Not after a mouse drag: with a mouse, Jellyfin's control bar comes up as soon as
+    // the mouse moves, and its own slider is right there.
+
+    let scrubOnSlider = false; // the last showScrub floated over Jellyfin's slider instead of drawing ours
+    let bar = null;            // the lingering timeline: { info }
+    let barDrag = null;        // a finger on it: { id, startSeconds, target }
+
+    /** Makes the timeline that's showing grabbable, if it's ours (not Jellyfin's slider) and the length is known. */
+    function offerBar(info) {
+        if (scrubOnSlider || !info || !info.runtime || !overlay) {
+            return false;
+        }
+        bar = { info };
+        overlay.querySelector('.pg-scrub').classList.add('pg-live');
+        return true;
+    }
+
+    function barSeconds(e) {
+        const rect = overlay.querySelector('.pg-track').getBoundingClientRect();
+        const fraction = Math.min(Math.max((e.clientX - rect.left) / (rect.width || 1), 0), 1);
+        const length = bar.info.runtime;
+        return Math.min(fraction * length, Math.max(length - 1, 0));
+    }
+
+    function showBarDrag(e) {
+        const d = barDrag;
+        d.target = barSeconds(e);
+        showScrub(bar.info, d.startSeconds, d.target, d.target - d.startSeconds);
+    }
+
+    function addBarInput(hit) {
+        // No scrolling, zooming or synthetic clicks from a finger on it.
+        hit.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
+        hit.addEventListener('pointerdown', (e) => {
+            const view = playerView();
+            if (!bar || barDrag || !view || !e.isTrusted) {
+                return;
+            }
+            e.preventDefault();
+            e.stopPropagation();
+            try {
+                hit.setPointerCapture(e.pointerId);
+            } catch (err) {
+                // not essential
+            }
+            const now = currentSeconds(view, bar.info.runtime);
+            barDrag = { id: e.pointerId, startSeconds: now === null ? barSeconds(e) : now, target: null };
+            debug('timeline grabbed');
+            showBarDrag(e);
+        });
+        hit.addEventListener('pointermove', (e) => {
+            if (barDrag && e.pointerId === barDrag.id) {
+                showBarDrag(e);
+            }
+        });
+        const end = (e) => {
+            const d = barDrag;
+            if (!d || e.pointerId !== d.id) {
+                return;
+            }
+            barDrag = null;
+            // Like a swipe, a cancelled touch still goes where the timeline showed.
+            const view = playerView();
+            if (bar && view && d.target !== null && Math.abs(d.target - d.startSeconds) >= 1) {
+                seekTo(view, d.target, bar.info.runtime);
+            }
+            debug(`timeline let go at ${d.target === null ? '?' : formatTime(d.target)}`);
+            hideScrub(view ? BAR_LINGER_MS : 0);
+        };
+        hit.addEventListener('pointerup', end);
+        hit.addEventListener('pointercancel', end);
     }
 
     function flashCenter(icon) {
