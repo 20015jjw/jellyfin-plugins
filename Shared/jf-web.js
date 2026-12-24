@@ -11,6 +11,14 @@ const JF_WEB = (function () {
     // script first runs.
     const ownSrc = document.currentScript && document.currentScript.src;
 
+    // State shared by every plugin's copy of this file: one toast stack, one update notice, one reload hold.
+    // Plugins that share code are released together, so their copies agree on its shape; the version only
+    // keeps a mismatched copy (one plugin updated, the other not) from using a shape it doesn't know.
+    const SHARED_VERSION = 1;
+    const shared = window.__jfPlugins && window.__jfPlugins.v === SHARED_VERSION
+        ? window.__jfPlugins
+        : (window.__jfPlugins = { v: SHARED_VERSION, toasts: null, holdUntil: 0, updated: [], updateDismissed: false, updateHooked: false });
+
     /**
      * Makes a lookup for jellyfin-web's playback manager. It isn't public: it's found among the page's
      * webpack modules by what its code contains, and only used if it has the player that's playing right
@@ -85,21 +93,27 @@ const JF_WEB = (function () {
     //   changing the very settings that caused it);
     // - in the player: when a new video starts (the next episode), which then starts again after the
     //   reload; or when the page comes back on screen with the video paused, which comes back paused.
-    // While a video plays, a notice offers to reload now. One notice, shared by every plugin that uses this,
+    // While a video plays, a toast offers to reload now. One toast, shared by every plugin that uses this,
     // lists the ones that changed.
 
     const CHECK_EVERY_MS = 10 * 60 * 1000;
     const RECHECK_MS = 60 * 1000;
     const IN_PLAYER_MS = 10000;
-    const NOTICE_ID = 'jf-plugins-update';
+    const UPDATE_TOAST = 'jf-plugins-update';
     const RESTORE_KEY = 'jfPluginsRestore';
     const RESTORE_WITHIN_MS = 2 * 60 * 1000;
 
-    // Banners of the plugins' own that matter more than this notice (they carry Undo or Back): it waits for
-    // them. A plugin that has just moved the player (and shows such a banner) also sets
-    // window.__jfPluginsHoldReload to a time before which the page shouldn't reload.
-    const OTHER_BANNERS = '.tcw-banner.tcw-show';
-    const held = () => (window.__jfPluginsHoldReload || 0) > Date.now();
+    /**
+     * Keeps the page from reloading for an update for a while: a plugin calls this when it has just moved the
+     * player and shows a toast about it (with Undo or Back), which a reload would wipe out.
+     *
+     * @param {number} ms For how long.
+     */
+    function holdReload(ms) {
+        shared.holdUntil = Math.max(shared.holdUntil, Date.now() + ms);
+    }
+
+    const held = () => shared.holdUntil > Date.now();
 
     let outdated = false; // shared by this copy's checks; each plugin's copy has its own
 
@@ -284,81 +298,162 @@ const JF_WEB = (function () {
     }
 
     function addToNotice(pluginName) {
-        let notice = document.getElementById(NOTICE_ID);
-        if (!notice) {
-            notice = createNotice();
+        if (!shared.updated.includes(pluginName)) {
+            shared.updated.push(pluginName);
         }
-        const names = (notice.dataset.plugins ? notice.dataset.plugins.split('|') : []).filter((n) => n !== pluginName);
-        names.push(pluginName);
-        notice.dataset.plugins = names.join('|');
-        const list = names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names[0];
-        notice.querySelector('.jfp-text').textContent = `${list} ${names.length > 1 ? 'were' : 'was'} updated. `
-            + (inPlayer() ? 'The page reloads at the next episode, or reload now.' : 'Reload to use the new version.');
-        notice.dataset.dismissed = '';
-        showNotice(notice);
+        shared.updateDismissed = false;
+        showUpdateToast();
+        if (!shared.updateHooked) {
+            // Over a video it only shows for a moment; it comes back when you leave the player.
+            shared.updateHooked = true;
+            window.addEventListener('hashchange', () => setTimeout(() => {
+                if (!inPlayer()) {
+                    showUpdateToast();
+                }
+            }, 500));
+        }
     }
 
-    function createNotice() {
+    function showUpdateToast() {
+        if (shared.updateDismissed || !shared.updated.length) {
+            return;
+        }
+        const names = shared.updated;
+        const list = names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names[0];
+        const player = inPlayer();
+        toast({
+            key: UPDATE_TOAST,
+            text: `${list} ${names.length > 1 ? 'were' : 'was'} updated. `
+                + (player ? 'The page reloads at the next episode, or reload now.' : 'Reload to use the new version.'),
+            actionLabel: 'Reload',
+            action: () => {
+                const video = playingVideo();
+                reloadPage(() => {}, inPlayer() ? { paused: !video || video.paused } : null);
+            },
+            durationMs: player ? IN_PLAYER_MS : 0,
+            onClose: () => {
+                shared.updateDismissed = true;
+            },
+        });
+    }
+
+    // ---- toasts -----------------------------------------------------------------------------------------
+    //
+    // Every plugin's messages go in one stack at the top of the page, so they never cover each other: each
+    // shows straight away below the ones already there (so an Undo or Back never waits behind another
+    // message), a message with the same key replaces the earlier one, and only the newest few are kept.
+
+    const MAX_TOASTS = 3;
+
+    /**
+     * Shows a toast.
+     *
+     * @param {object} t What to show.
+     * @param {string} [t.key] Replaces the toast with the same key, if one is showing.
+     * @param {string} t.text The message.
+     * @param {string} [t.actionLabel] A button, such as "Undo".
+     * @param {() => any} [t.action] What the button does; the toast closes first.
+     * @param {number} [t.durationMs] How long it stays; 0 keeps it until it's closed. Default 10 seconds.
+     * @param {() => void} [t.onClose] Called when it's closed with its ✕.
+     * @returns {string} Its key.
+     */
+    function toast(t) {
+        return toastStack().show(t);
+    }
+
+    /** Closes a toast, if it's showing. @param {string} key Its key. */
+    function hideToast(key) {
+        toastStack().hide(key);
+    }
+
+    function toastStack() {
+        if (shared.toasts) {
+            return shared.toasts;
+        }
         const style = document.createElement('style');
         style.textContent = `
-#${NOTICE_ID} { position: fixed; top: max(4.5em, calc(env(safe-area-inset-top) + 3.5em)); left: 50%; z-index: 2147483001;
-  transform: translate(-50%, -12px); opacity: 0; transition: opacity .25s, transform .25s; pointer-events: none;
-  display: flex; align-items: center; gap: .9em; max-width: min(92vw, 40em); padding: .65em .7em .65em 1.1em;
+.jfp-toasts { position: fixed; top: max(4.5em, calc(env(safe-area-inset-top) + 3.5em)); left: 50%; z-index: 2147483002;
+  transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: .5em;
+  width: max-content; max-width: min(92vw, 40em); pointer-events: none; }
+.jfp-toast { display: flex; align-items: center; gap: .9em; padding: .65em .7em .65em 1.1em;
   border-radius: 14px; background: rgba(20,20,20,.86); color: #fff; box-shadow: 0 4px 18px rgba(0,0,0,.45);
   -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
-  font: 500 15px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-#${NOTICE_ID}.jfp-show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
-#${NOTICE_ID} button { flex: none; border: 0; border-radius: 9px; padding: .45em .95em; cursor: pointer;
+  font: 500 15px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  opacity: 0; transform: translateY(-12px); transition: opacity .25s, transform .25s; pointer-events: none; }
+.jfp-toast.jfp-show { opacity: 1; transform: none; pointer-events: auto; }
+.jfp-toast button { flex: none; border: 0; border-radius: 9px; padding: .45em .95em; cursor: pointer;
   font: 600 14px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-#${NOTICE_ID} .jfp-reload { background: #00a4dc; color: #fff; }
-#${NOTICE_ID} .jfp-close { background: transparent; color: rgba(255,255,255,.7); padding: .45em .5em; font-size: 18px; }`;
+.jfp-toast .jfp-action { background: #00a4dc; color: #fff; }
+.jfp-toast .jfp-close { background: transparent; color: rgba(255,255,255,.7); padding: .45em .5em; font-size: 18px; }`;
         document.head.appendChild(style);
-        const notice = document.createElement('div');
-        notice.id = NOTICE_ID;
-        notice.setAttribute('role', 'status');
-        notice.innerHTML = '<span class="jfp-text"></span><button type="button" class="jfp-reload">Reload</button>'
-            + '<button type="button" class="jfp-close" aria-label="Close">✕</button>';
-        notice.querySelector('.jfp-reload').addEventListener('click', (e) => {
-            e.stopPropagation();
-            const video = playingVideo();
-            reloadPage(() => {}, inPlayer() ? { paused: !video || video.paused } : null);
-        });
-        notice.querySelector('.jfp-close').addEventListener('click', (e) => {
-            e.stopPropagation();
-            notice.dataset.dismissed = '1';
-            notice.classList.remove('jfp-show');
-        });
-        // Over a video it only shows for a moment; it comes back when you leave the player.
-        window.addEventListener('hashchange', () => setTimeout(() => {
-            if (!inPlayer()) {
-                showNotice(notice);
+        const box = document.createElement('div');
+        box.className = 'jfp-toasts';
+        const items = new Map(); // key -> { el, timer }, oldest first
+        let count = 0;
+
+        function remove(key) {
+            const entry = items.get(key);
+            if (!entry) {
+                return;
             }
-        }, 500));
-        return notice;
+            items.delete(key);
+            clearTimeout(entry.timer);
+            entry.el.classList.remove('jfp-show');
+            setTimeout(() => entry.el.remove(), 300);
+        }
+
+        function show(t) {
+            const key = t.key || 'toast-' + ++count;
+            let entry = items.get(key);
+            if (!entry) {
+                const el = document.createElement('div');
+                el.className = 'jfp-toast';
+                el.setAttribute('role', 'status');
+                el.innerHTML = '<span class="jfp-text"></span><button type="button" class="jfp-action"></button>'
+                    + '<button type="button" class="jfp-close" aria-label="Close">✕</button>';
+                entry = { el, timer: 0 };
+                items.set(key, entry);
+                box.appendChild(el);
+                while (items.size > MAX_TOASTS) {
+                    remove(items.keys().next().value);
+                }
+            }
+            // In fullscreen, only the fullscreen element and what's inside it is drawn.
+            const fs = document.fullscreenElement || document.webkitFullscreenElement;
+            const parent = fs && fs !== document.documentElement ? fs : document.body;
+            if (box.parentNode !== parent) {
+                parent.appendChild(box);
+            }
+            const el = entry.el;
+            el.querySelector('.jfp-text').textContent = t.text;
+            const button = el.querySelector('.jfp-action');
+            button.hidden = !t.actionLabel;
+            button.textContent = t.actionLabel || '';
+            button.onclick = (e) => {
+                e.stopPropagation();
+                remove(key);
+                Promise.resolve().then(t.action).catch((err) => console.warn('[jf-plugins] toast action failed', err));
+            };
+            el.querySelector('.jfp-close').onclick = (e) => {
+                e.stopPropagation();
+                remove(key);
+                if (t.onClose) {
+                    t.onClose();
+                }
+            };
+            void el.offsetWidth; // a new toast starts hidden, so it slides in
+            el.classList.add('jfp-show');
+            clearTimeout(entry.timer);
+            const duration = t.durationMs === undefined ? 10000 : t.durationMs;
+            if (duration > 0) {
+                entry.timer = setTimeout(() => remove(key), duration);
+            }
+            return key;
+        }
+
+        shared.toasts = { show, hide: remove };
+        return shared.toasts;
     }
 
-    function showNotice(notice) {
-        if (notice.dataset.dismissed) {
-            return;
-        }
-        clearTimeout(Number(notice.dataset.wait));
-        if (document.querySelector(OTHER_BANNERS)) {
-            // Same spot as another banner that matters more: wait until it's gone.
-            notice.dataset.wait = String(setTimeout(() => showNotice(notice), 1000));
-            return;
-        }
-        // In fullscreen, only the fullscreen element and what's inside it is drawn.
-        const fs = document.fullscreenElement || document.webkitFullscreenElement;
-        const parent = fs && fs !== document.documentElement ? fs : document.body;
-        if (notice.parentNode !== parent) {
-            parent.appendChild(notice);
-        }
-        notice.classList.add('jfp-show');
-        clearTimeout(Number(notice.dataset.timer));
-        if (inPlayer()) {
-            notice.dataset.timer = String(setTimeout(() => notice.classList.remove('jfp-show'), IN_PLAYER_MS));
-        }
-    }
-
-    return { playbackManagerLookup, watchForUpdates };
+    return { playbackManagerLookup, watchForUpdates, toast, hideToast, holdReload };
 })();

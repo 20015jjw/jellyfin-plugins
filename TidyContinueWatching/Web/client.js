@@ -163,7 +163,7 @@
             }
         } else if (action === 'next' && pick(result, 'ItemId')) {
             busyUntil = Date.now() + 15000;
-            window.__jfPluginsHoldReload = Date.now() + BANNER_MS + 15000;
+            JF_WEB.holdReload(BANNER_MS + 15000);
             const nextId = pick(result, 'ItemId');
             const nextName = pick(result, 'ItemName');
             const finished = pick(result, 'FinishedName');
@@ -172,7 +172,7 @@
                 showBanner(`Moved on to ${nextName}${at}: you finished ${finished}${from ? ' on ' + from : ''}.`, 'Back', () => {
                     keepPlaying.add(now.itemId);
                     busyUntil = Date.now() + 15000;
-                    window.__jfPluginsHoldReload = Date.now() + 15000;
+                    JF_WEB.holdReload(15000);
                     playItem(now.itemId, now.ticks, now.serverId);
                 });
             } else {
@@ -245,69 +245,11 @@
 
     // ---- the banner ---------------------------------------------------------------------------------------
 
-    let banner = null;
-    let bannerTimer = 0;
-
+    // A toast in the plugins' shared stack (Shared/jf-web.js). A new one replaces the last. While it's up,
+    // with its Undo or Back, the page doesn't reload for a plugin update.
     function showBanner(text, actionLabel, action) {
-        // While this banner (and its Undo or Back) is up, the page mustn't reload for a plugin update, and the
-        // update notice, which sits in the same spot, waits (Shared/jf-web.js).
-        window.__jfPluginsHoldReload = Date.now() + BANNER_MS + 2000;
-        const notice = document.getElementById('jf-plugins-update');
-        if (notice) {
-            notice.classList.remove('jfp-show');
-        }
-        if (!banner) {
-            const style = document.createElement('style');
-            style.textContent = `
-.tcw-banner { position: fixed; top: max(4.5em, calc(env(safe-area-inset-top) + 3.5em)); left: 50%; z-index: 2147483002;
-  transform: translate(-50%, -12px); opacity: 0; transition: opacity .25s, transform .25s; pointer-events: none;
-  display: flex; align-items: center; gap: .9em; max-width: min(92vw, 40em); padding: .65em .7em .65em 1.1em;
-  border-radius: 14px; background: rgba(20,20,20,.82); color: #fff; box-shadow: 0 4px 18px rgba(0,0,0,.45);
-  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
-  font: 500 15px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-.tcw-banner.tcw-show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
-.tcw-banner button { flex: none; border: 0; border-radius: 9px; padding: .45em .95em; cursor: pointer;
-  font: 600 14px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-.tcw-banner .tcw-action { background: #00a4dc; color: #fff; }
-.tcw-banner .tcw-close { background: transparent; color: rgba(255,255,255,.7); padding: .45em .5em; font-size: 18px; }`;
-            document.head.appendChild(style);
-            banner = document.createElement('div');
-            banner.className = 'tcw-banner';
-            banner.innerHTML = '<span class="tcw-text"></span><button type="button" class="tcw-action"></button>'
-                + '<button type="button" class="tcw-close" aria-label="Close">✕</button>';
-            banner.querySelector('.tcw-close').addEventListener('click', hideBanner);
-        }
-        // In fullscreen, only the fullscreen element and what's inside it is drawn.
-        const fs = document.fullscreenElement || document.webkitFullscreenElement;
-        const parent = fs && fs !== document.documentElement ? fs : document.body;
-        if (banner.parentNode !== parent) {
-            parent.appendChild(banner);
-        }
-        banner.querySelector('.tcw-text').textContent = text;
-        const button = banner.querySelector('.tcw-action');
-        button.textContent = actionLabel;
-        button.onclick = (e) => {
-            e.stopPropagation();
-            hideBanner();
-            try {
-                const done = action();
-                if (done && typeof done.catch === 'function') {
-                    done.catch((err) => log('action failed', err));
-                }
-            } catch (err) {
-                log('action failed', err);
-            }
-        };
-        banner.classList.add('tcw-show');
-        clearTimeout(bannerTimer);
-        bannerTimer = setTimeout(hideBanner, BANNER_MS);
-    }
-
-    function hideBanner() {
-        clearTimeout(bannerTimer);
-        if (banner) {
-            banner.classList.remove('tcw-show');
-        }
+        JF_WEB.holdReload(BANNER_MS + 2000);
+        JF_WEB.toast({ key: 'tidy-continue-watching', text, actionLabel, action, durationMs: BANNER_MS });
     }
 
     function formatTicks(ticks) {
