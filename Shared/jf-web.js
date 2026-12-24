@@ -11,23 +11,28 @@ const JF_WEB = (function () {
     // script first runs.
     const ownSrc = document.currentScript && document.currentScript.src;
 
-    // State shared by every plugin's copy of this file: one toast stack, one update notice, one reload hold.
-    // Plugins that share code are released together, so their copies agree on its shape; the version only
-    // keeps a mismatched copy (one plugin updated, the other not) from using a shape it doesn't know.
-    const SHARED_VERSION = 1;
-    const shared = window.__jfPlugins && window.__jfPlugins.v === SHARED_VERSION
-        ? window.__jfPlugins
-        : (window.__jfPlugins = { v: SHARED_VERSION, toasts: null, updated: [], updateDismissed: false, updateHooked: false });
-    // Reload holds and the reload guard must work across versions too (a hold a newer copy can't see would let
-    // it reload under an older copy's Undo), so they live apart, in a shape that is never to change.
-    const reloads = window.__jfPluginsReloads || (window.__jfPluginsReloads = { holds: [], reloading: false });
+    // State shared by every plugin's copy of this file (one toast stack, one update notice, one set of reload
+    // holds), whatever version of this file each copy is: one plugin may be updated before the other. So its
+    // fields may be added, but never removed or changed in meaning, and toasts.show/hide keep their
+    // signature. Each copy fills in the fields it knows that are still missing.
+    const shared = window.__jfPluginsShared || (window.__jfPluginsShared = {});
+    const defaults = {
+        toasts: null, updated: [], updateDismissed: false, updateHooked: false,
+        holds: [], reloading: false, restoredPausedAt: 0, watchers: [],
+    };
+    Object.keys(defaults).forEach((k) => {
+        if (!(k in shared)) {
+            shared[k] = defaults[k];
+        }
+    });
+    const reloads = shared;
 
     // When you last tapped, clicked or pressed a key: a video that starts right after is your doing.
     let lastUserInput = 0;
     ['pointerdown', 'keydown'].forEach((type) => document.addEventListener(type, () => {
         lastUserInput = Date.now();
     }, true));
-    const userJustActed = () => Date.now() - lastUserInput < 1500;
+    const userActedSince = (time) => lastUserInput >= time;
 
     /**
      * Makes a lookup for jellyfin-web's playback manager. It isn't public: it's found among the page's
@@ -165,8 +170,9 @@ const JF_WEB = (function () {
      * @returns {boolean} Whether it is.
      */
     function quietStart() {
-        const quiet = (reloads.restoredPausedUntil || 0) > Date.now() && !userJustActed();
-        reloads.restoredPausedUntil = 0;
+        const at = reloads.restoredPausedAt;
+        const quiet = at > 0 && Date.now() - at < 30000 && !userActedSince(at);
+        reloads.restoredPausedAt = 0;
         return quiet;
     }
 
@@ -197,6 +203,13 @@ const JF_WEB = (function () {
             return;
         }
         let lastCheck = 0;
+        let turnedOff = false;
+        if (!reloads.watchers.includes(pluginName)) {
+            reloads.watchers.push(pluginName);
+        }
+        // Whether a reloaded page will start the video again: some plugin that does it (this or another one,
+        // through this same file) has to still be on after the reload.
+        const canRestore = () => !turnedOff || reloads.watchers.some((n) => n !== pluginName);
 
         async function check(force) {
             if (outdated || (!force && Date.now() - lastCheck < RECHECK_MS)) {
@@ -208,9 +221,12 @@ const JF_WEB = (function () {
                 if (!response.ok) {
                     return false; // the server is restarting, or the plugin was removed
                 }
-                const match = /const JF_PAGE_BUILD = "([0-9a-f]+)"/.exec(await response.text());
+                const text = await response.text();
+                const match = /const JF_PAGE_BUILD = "([0-9a-f]+)"/.exec(text);
                 if (match && match[1] !== JF_PAGE_BUILD) {
                     outdated = true;
+                    // Turned off: the reloaded page won't have this plugin's script (see restoreAfterReload).
+                    turnedOff = /"enabled"\s*:\s*false/i.test(text.split('\n', 2)[1] || '');
                     log('a newer version is on the server; the page reloads at the next good moment');
                     addToNotice(pluginName);
                 }
@@ -255,7 +271,9 @@ const JF_WEB = (function () {
             const pm = playbackManager() || findPlaybackManager('jf-update', true, () => {}, true);
             if (document.visibilityState === 'visible' && inPlayer() && video && video.paused && !held()
                 && pm && pm.getCurrentPlayer()) {
-                reloadPage(log, { paused: true, pm });
+                if (canRestore()) {
+                    reloadPage(log, { paused: true, pm });
+                }
             }
         });
 
@@ -305,7 +323,7 @@ const JF_WEB = (function () {
                     && document.visibilityState === 'visible') {
                     const video = playingVideo();
                     const pm = playbackManager() || findPlaybackManager('jf-update', true, () => {}, true);
-                    if (pm) {
+                    if (pm && canRestore()) {
                         reloadPage(log, { paused: video ? video.paused : false, pm });
                     }
                 }
@@ -399,7 +417,7 @@ const JF_WEB = (function () {
                 } catch (err) {
                     log('could not read the queue; only this item comes back', err);
                 }
-                sessionStorage.setItem(RESTORE_KEY, JSON.stringify({
+                const record = JSON.stringify({
                     at: Date.now(),
                     ids,
                     startIndex,
@@ -409,7 +427,17 @@ const JF_WEB = (function () {
                     audioStreamIndex: ps.AudioStreamIndex,
                     subtitleStreamIndex: ps.SubtitleStreamIndex,
                     paused: video.paused,
-                }));
+                });
+                try {
+                    sessionStorage.setItem(RESTORE_KEY, record);
+                } catch (err) {
+                    if (!force) {
+                        // Reloading now would lose the video: wait for a moment outside the player instead.
+                        log('could not remember the video, so not reloading in the player', err);
+                        reloads.reloading = false;
+                        return;
+                    }
+                }
                 if (held() && !force) {
                     // Something started holding reloads off while the queue was read: not now after all.
                     sessionStorage.removeItem(RESTORE_KEY);
@@ -471,31 +499,48 @@ const JF_WEB = (function () {
             if (saved.paused) {
                 // It was paused: pause it again as soon as it starts (an iPad may not start it at all
                 // without a tap, which leaves it paused anyway).
+                const restoredAt = Date.now();
                 const pauseOnce = (e) => {
                     if (e.target instanceof HTMLVideoElement) {
                         document.removeEventListener('playing', pauseOnce, true);
-                        if (!userJustActed()) {
-                            e.target.pause(); // not when it's your own tap on play that started it
+                        if (!userActedSince(restoredAt)) {
+                            e.target.pause(); // not once you've tapped play yourself
                         }
                     }
                 };
-                // Until it has started once, it's still the paused video coming back, not a fresh start (see
-                // quietStart).
-                reloads.restoredPausedUntil = Date.now() + 30000;
+                // Until it has started once (or you've tapped), it's still the paused video coming back, not a
+                // fresh start (see quietStart).
+                reloads.restoredPausedAt = restoredAt;
                 document.addEventListener('playing', pauseOnce, true);
                 setTimeout(() => document.removeEventListener('playing', pauseOnce, true), 30000);
             }
             if (!saved.paused) {
                 // A browser may refuse to start sound without a tap (iPad Safari does, after a reload): then
                 // say so, rather than leave a paused video with no explanation.
-                setTimeout(() => {
+                const restartedAt = Date.now();
+                let started = false;
+                const onPlaying = () => {
+                    started = true;
+                };
+                document.addEventListener('playing', onPlaying, true);
+                const look = () => {
                     const video = playingVideo();
-                    if (video && video.paused && inPlayer()) {
+                    if (started || !inPlayer() || userActedSince(restartedAt)) {
+                        document.removeEventListener('playing', onPlaying, true);
+                    } else if (video && video.paused && video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
+                        // Loaded and ready, yet not playing: the browser refused to start it.
+                        document.removeEventListener('playing', onPlaying, true);
                         toast({ key: UPDATE_TOAST, text: 'Reloaded for a plugin update. Tap play to carry on.', durationMs: 8000 });
+                    } else if (Date.now() - restartedAt < 30000) {
+                        setTimeout(look, 1000); // still loading
+                    } else {
+                        document.removeEventListener('playing', onPlaying, true);
                     }
-                }, 5000);
+                };
+                setTimeout(look, 3000);
             }
             const failed = (err) => {
+                reloads.restoredPausedAt = 0;
                 log('could not start the video again after reloading', err);
                 toast({ key: UPDATE_TOAST, text: "Reloaded for a plugin update, but the video couldn't be started again.", durationMs: 10000 });
             };
