@@ -18,17 +18,12 @@
 // - The autoplay row in the player's settings menu edits the user's "Play next episode automatically"
 //   (user.Configuration.EnableNextEpisodeAutoPlay) on the cached user object the player reads it from.
 // If anything here throws, the touch is handed back to Jellyfin as if this script weren't loaded.
-(function () {
+JF_WEB.start('Player Gestures', function (life) {
     'use strict';
 
+    // Started through Shared/jf-web.js, which can swap in a newer version while the page is open: what this
+    // leaves in the page goes through `life`, or is undone at the end of this file.
     const config = PLAYER_GESTURES_CONFIG;
-    if (window.__playerGestures) {
-        return; // Already loaded (a second copy of the tag); one set of listeners is enough.
-    }
-    window.__playerGestures = config.version;
-    // Before the enabled check, so that an open page also reloads when the plugin is turned off (a page loaded
-    // while it was off has no copy of this script at all).
-    JF_WEB.watchForUpdates('Player Gestures', (...args) => console.info('[Player Gestures]', ...args));
     if (!config.enabled) {
         return;
     }
@@ -70,7 +65,7 @@
             debug('debug panel on');
         }
     }
-    window.addEventListener('hashchange', readDebugFlag);
+    life.on(window, 'hashchange', readDebugFlag);
     const log = (...args) => {
         console.info('[Player Gestures]', ...args);
         debug(args.map(String).join(' '));
@@ -300,7 +295,7 @@
 
     // Look it up when a video starts, so a gesture doesn't have to wait for it.
     ['loadedmetadata', 'playing'].forEach((type) => {
-        document.addEventListener(type, (e) => {
+        life.on(document, type, (e) => {
             if (e.target instanceof HTMLVideoElement && playerView()) {
                 setTimeout(nowPlaying, 1500); // give the server a moment to register what's playing
             }
@@ -483,7 +478,7 @@
 
     // ---- input: one finger (pointer events) ---------------------------------------------------------------
 
-    document.addEventListener('pointerdown', (e) => {
+    life.on(document, 'pointerdown', (e) => {
         const mouse = e.pointerType === 'mouse';
         if (bar && e.isTrusted && !(e.target instanceof Element && e.target.closest('.pg-hit'))) {
             hideScrub(0); // touched somewhere else: put the lingering timeline away
@@ -523,7 +518,7 @@
         }
     }, true);
 
-    document.addEventListener('pointermove', (e) => {
+    life.on(document, 'pointermove', (e) => {
         const t = touch;
         if (!t || e.pointerId !== t.id || t.mode === 'ignored') {
             return;
@@ -576,15 +571,15 @@
             log('error ending a touch', err);
         }
     }
-    document.addEventListener('pointerup', onPointerEnd, true);
-    document.addEventListener('pointercancel', onPointerEnd, true);
+    life.on(document, 'pointerup', onPointerEnd, true);
+    life.on(document, 'pointercancel', onPointerEnd, true);
 
     // ---- input: mouse and trackpad --------------------------------------------------------------------------
 
     if (config.mouseGestures) {
         // A press on the video shouldn't start selecting text or dragging the picture.
         ['mousedown', 'dragstart'].forEach((type) => {
-            document.addEventListener(type, (e) => {
+            life.on(document, type, (e) => {
                 if ((type === 'dragstart' || e.button === 0) && videoAreaView(e.target)) {
                     e.preventDefault();
                 }
@@ -596,7 +591,7 @@
 
     if (config.mouseGestures && config.swipeToScrub) {
         // Sideways two-finger swipes scrub; up and down are left to Jellyfin (volume).
-        document.addEventListener('wheel', (e) => {
+        life.on(document, 'wheel', (e) => {
             try {
                 const view = videoAreaView(e.target);
                 if (!view || e.ctrlKey) {
@@ -685,7 +680,7 @@
 
     // Stop the browser turning touches on the video into scrolling, zooming, clicks or a double-click
     // (which would toggle fullscreen), and follow two-finger pinches.
-    document.addEventListener('touchstart', (e) => {
+    life.on(document, 'touchstart', (e) => {
         try {
             const view = videoAreaView(e.target);
             if (!view) {
@@ -706,7 +701,7 @@
 
     let videoTouches = false; // a touch that started on the video is still down
 
-    document.addEventListener('touchmove', (e) => {
+    life.on(document, 'touchmove', (e) => {
         if (pinch && e.touches.length >= 2) {
             pinch.d = fingerDistance(e.touches);
         }
@@ -735,12 +730,12 @@
             log('error ending a pinch', err);
         }
     }
-    document.addEventListener('touchend', onTouchEnd, true);
-    document.addEventListener('touchcancel', onTouchEnd, true);
+    life.on(document, 'touchend', onTouchEnd, true);
+    life.on(document, 'touchcancel', onTouchEnd, true);
 
     // Safari's own pinch-zoom of the page.
     ['gesturestart', 'gesturechange'].forEach((type) => {
-        document.addEventListener(type, (e) => {
+        life.on(document, type, (e) => {
             if (videoAreaView(e.target)) {
                 e.preventDefault();
             }
@@ -771,17 +766,17 @@
         }
     }
 
-    new MutationObserver(() => {
+    life.observe(document.body, { childList: true, subtree: true }, () => {
         try {
             addTouchLayer();
         } catch (err) {
             // not essential
         }
-    }).observe(document.body, { childList: true, subtree: true });
+    });
     addTouchLayer();
 
     // Jellyfin only toggles fullscreen on a double-click aimed at the page itself, so pass the layer's on.
-    document.addEventListener('dblclick', (e) => {
+    life.on(document, 'dblclick', (e) => {
         if (e.isTrusted && e.target instanceof Element && e.target.classList.contains('pg-layer')) {
             e.stopPropagation();
             const view = e.target.parentElement;
@@ -824,14 +819,14 @@
 
     let settingsOpenedAt = 0;
 
-    document.addEventListener('click', (e) => {
+    life.on(document, 'click', (e) => {
         if (e.target instanceof Element && e.target.closest('#videoOsdPage .btnVideoOsdSettings')) {
             settingsOpenedAt = performance.now();
         }
     }, true);
 
     if (config.autoplayToggle) {
-        new MutationObserver((mutations) => {
+        life.observe(document.body, { childList: true, subtree: true }, (mutations) => {
             if (!settingsOpenedAt || performance.now() - settingsOpenedAt > 3000) {
                 return;
             }
@@ -847,7 +842,7 @@
                     }
                 }
             }
-        }).observe(document.body, { childList: true, subtree: true });
+        });
     }
 
     function addAutoplayRow(sheet) {
@@ -926,6 +921,7 @@
     // ---- what you see ---------------------------------------------------------------------------------
 
     let overlay = null;
+    let overlayStyle = null;
 
     function ensureOverlay() {
         if (!overlay) {
@@ -971,6 +967,7 @@
 .pg-show { opacity: 1; }
 .pg-center.pg-show { transform: scale(1); }`;
             document.head.appendChild(style);
+            overlayStyle = style;
             overlay = document.createElement('div');
             overlay.className = 'pg-overlay';
             overlay.innerHTML = '<div class="pg-bubble pg-left"><span></span></div>'
@@ -1221,6 +1218,19 @@
         return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
     }
 
+    // ---- being replaced by a newer version (see JF_WEB.start) -------------------------------------------
+
+    // Not in the middle of a gesture, or while its timeline can still be grabbed.
+    life.busy(() => !!(touch || pinch || pendingTap || skip || wheel || bar || barDrag || videoTouches));
+    life.onStop(() => {
+        document.querySelectorAll('.pg-layer').forEach((el) => el.remove());
+        const container = document.querySelector('.videoPlayerContainer');
+        if (container) {
+            container.style.touchAction = '';
+        }
+        [overlay, overlayStyle, debugPanel].forEach((el) => el && el.remove());
+    });
+
     readDebugFlag();
     log(`${config.version} loaded`);
-})();
+});

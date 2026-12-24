@@ -73,26 +73,11 @@ listing the last touches and what the script made of them: where each one landed
 tap, swipe or hold, and whether the browser cancelled it. It stays on in that browser until you open
 `?pgdebug=0`.
 
-**After an update:** an open page keeps running the old script until it's reloaded, so the script
-checks now and then (when the page comes back on screen, when you pause, and every 10 minutes) whether
-the server has a newer one. Changing the plugin's settings counts too. Once it's out of date, the page
-reloads itself at a moment that costs nothing:
-
-- **In the player, when the next episode starts** (or any other video): the page reloads and starts that
-  episode again, at the same spot, with the rest of the queue. An iPad won't start sound without a tap
-  after a reload, so there it waits for you to press play.
-- **In the player, when you come back to the page with the video paused:** it reloads and comes back to the
-  same spot, still paused, with the same audio and subtitle tracks.
-- **Elsewhere, when you come back to the page:** it just reloads, but only on pages with nothing to lose
-  (home, libraries, a show's page; no dialog open, nothing being typed, no music playing). Not on the
-  Dashboard, where you may be changing those very settings.
-
-Fullscreen doesn't survive a reload: browsers only enter it on a tap or click. A reload in the player
-restarts playback, which Jellyfin counts as another play of that video. It never happens during live TV or a
-SyncPlay group, while you're using the player, or in a video's last 10% (where stopping would mark it played). While a video plays, a
-notice says the page may reload by itself at a good moment (such as the next video), with a **Reload** button to do it now. The plugins' messages
-share one stack at the top of the page, so they never cover each other; while a Tidy Continue Watching
-message with Undo or Back is up, the page doesn't reload.
+**After an update:** an open page picks up the new version by itself, without reloading and without
+interrupting what's playing. The script looks for one when the page comes back on screen, and every 10
+minutes while it's on screen, and swaps it in once nothing is going on (no gesture under way). Changing the
+plugin's settings, or turning it off, reaches open pages the same way. A page opened while the plugin was off
+needs one reload after turning it on.
 
 ## Install
 

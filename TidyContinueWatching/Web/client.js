@@ -13,14 +13,17 @@
 // Moves go through Jellyfin's own playback manager when the script can find it in the page (it isn't
 // public, so it's looked up by what its code contains and checked against the live player). Without it,
 // seeks go through the position slider and episode switches through a play command from the server.
-(function () {
+JF_WEB.start('Tidy Continue Watching', function (life) {
     'use strict';
 
+    // Started through Shared/jf-web.js, which can swap in a newer version while the page is open: what this
+    // leaves in the page goes through `life`, and `memory` is handed on to the next version.
     const config = TIDY_CONTINUE_WATCHING_CONFIG;
-    if (window.__tidyContinueWatching) {
-        return;
-    }
-    window.__tidyContinueWatching = config.version;
+    const memory = Object.assign(life.state, {
+        keepPlaying: life.state.keepPlaying || [], // finished episodes you went Back to: don't move on from them again
+        lastSrc: life.state.lastSrc || null,
+        wasPaused: !!life.state.wasPaused,
+    });
 
     const BANNER_MS = 10000;
     const HELLO_EVERY_MS = 30 * 60 * 1000;
@@ -31,9 +34,6 @@
 
     // Looked up by Shared/jf-web.js, which is served in front of this script.
     const playbackManager = JF_WEB.playbackManagerLookup('tidy-continue-watching', log);
-
-    // After an update, an open page keeps this old copy until it's reloaded: say so.
-    JF_WEB.watchForUpdates('Tidy Continue Watching', log);
 
     // ---- the player ---------------------------------------------------------------------------------------
 
@@ -133,14 +133,14 @@
     }
 
     let busyUntil = 0;              // right after our own move, its own start/seek isn't a resume to check
-    const keepPlaying = new Set();  // finished episodes you went Back to: don't move on from them again
+    let checks = 0;                 // checks waiting or under way
 
     async function check(trigger) {
         if (Date.now() < busyUntil) {
             return;
         }
         const now = await current();
-        if (!now || !now.itemId || keepPlaying.has(now.itemId)) {
+        if (!now || !now.itemId || memory.keepPlaying.includes(now.itemId)) {
             return;
         }
         const a = api();
@@ -158,7 +158,6 @@
                 const verb = trigger === 'visible' ? 'Updated' : 'Jumped';
                 showBanner(`${verb} to ${formatTicks(target)}, where you got to${from ? ' on ' + from : ''}.`, 'Undo', () => {
                     busyUntil = Date.now() + 5000;
-                    JF_WEB.holdReload(5000); // closing the banner ends its hold; a reload mustn't beat the seek
                     seek(now.ticks, now.runtimeTicks);
                 });
             }
@@ -170,10 +169,8 @@
             const at = target ? ` at ${formatTicks(target)}` : '';
             if (await playItem(nextId, target || 0, now.serverId)) {
                 showBanner(`Moved on to ${nextName}${at}: you finished ${finished}${from ? ' on ' + from : ''}.`, 'Back', () => {
-                    keepPlaying.add(now.itemId);
+                    memory.keepPlaying.push(now.itemId);
                     busyUntil = Date.now() + 15000;
-                    // Held for the whole switch: starting it returns before the episode actually plays.
-                    JF_WEB.holdReload(15000);
                     return playItem(now.itemId, now.ticks, now.serverId);
                 });
             } else {
@@ -184,7 +181,7 @@
                     : `You finished ${finished}${from ? ' on ' + from : ''}; ${nextName} is next.`;
                 showBanner(text, 'Open', () => {
                     location.hash = '#/details?id=' + nextId;
-                }, false);
+                });
             }
         } else {
             log(`${trigger}: nothing to do (${pick(result, 'Reason') || 'no reason given'})`);
@@ -192,46 +189,41 @@
     }
 
     function checkSoon(trigger, delay) {
-        // A plugin-update reload mustn't cut this check short (it would stop the player at its old spot):
-        // hold it off until the check is done. A move then holds it for as long as its banner is up.
-        const release = JF_WEB.holdReload(delay + 60000);
+        checks += 1;
         setTimeout(() => {
-            check(trigger).catch((err) => log('check failed', err)).finally(release);
+            check(trigger).catch((err) => log('check failed', err)).finally(() => {
+                checks -= 1;
+            });
         }, delay);
     }
 
     // ---- when to check ----------------------------------------------------------------------------------
 
-    let lastSrc = null;
-    let wasPaused = false;
-
-    document.addEventListener('pause', (e) => {
+    life.on(document, 'pause', (e) => {
         if (e.target instanceof HTMLVideoElement && playerView()) {
-            wasPaused = true;
+            memory.wasPaused = true;
             hello(); // before the resume, so the server already knows not to push to this tab
         }
     }, true);
 
-    document.addEventListener('playing', (e) => {
+    life.on(document, 'playing', (e) => {
         if (!(e.target instanceof HTMLVideoElement) || !playerView()) {
             return;
         }
         const src = e.target.currentSrc || e.target.src;
-        const started = src !== lastSrc;
-        const resumed = wasPaused;
-        lastSrc = src;
-        wasPaused = false;
+        const started = src !== memory.lastSrc;
+        const resumed = memory.wasPaused;
+        memory.lastSrc = src;
+        memory.wasPaused = false;
         if (started) {
-            // A new video: give the server a moment to register what's playing. A paused video coming back after
-            // a plugin-update reload isn't a fresh start, though: check it as a tab that's back (catch up, but
-            // don't move on to another episode and start it).
-            checkSoon(JF_WEB.quietStart() ? 'visible' : 'resume', 1500);
+            // A new video: give the server a moment to register what's playing.
+            checkSoon('resume', 1500);
         } else if (resumed) {
             checkSoon('resume', 0);
         }
     }, true);
 
-    document.addEventListener('visibilitychange', () => {
+    life.on(document, 'visibilitychange', () => {
         if (document.visibilityState !== 'visible') {
             return;
         }
@@ -242,21 +234,21 @@
         }
     });
 
-    setInterval(() => {
+    life.every(HELLO_EVERY_MS, () => {
         if (document.visibilityState === 'visible') {
             hello();
         }
-    }, HELLO_EVERY_MS);
+    });
     setTimeout(hello, 2000);
 
     // ---- the banner ---------------------------------------------------------------------------------------
 
-    // A toast in the plugins' shared stack (Shared/jf-web.js). A new one replaces the last. While it's up,
-    // with its Undo or Back, the page doesn't reload for a plugin update; closing it ends that. (Open, which
-    // moved nothing, doesn't hold.)
-    function showBanner(text, actionLabel, action, holdsReload = true) {
+    // A toast in the plugins' shared stack (Shared/jf-web.js). A new one replaces the last.
+    const TOAST = 'tidy-continue-watching';
+
+    function showBanner(text, actionLabel, action) {
         const run = () => Promise.resolve().then(action).catch((err) => log('action failed', err));
-        JF_WEB.toast({ key: 'tidy-continue-watching', text, actionLabel, action: run, durationMs: BANNER_MS, holdsReload });
+        JF_WEB.toast({ key: TOAST, text, actionLabel, action: run, durationMs: BANNER_MS });
     }
 
     function formatTicks(ticks) {
@@ -267,5 +259,8 @@
         return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
     }
 
+    // Don't swap in a newer version in the middle of a move, or while you can still take one back.
+    life.busy(() => checks > 0 || Date.now() < busyUntil || JF_WEB.toastShowing(TOAST));
+
     log(`${config.version} loaded`);
-})();
+});
