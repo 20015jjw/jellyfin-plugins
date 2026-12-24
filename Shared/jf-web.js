@@ -279,9 +279,9 @@ const JF_WEB = (function () {
             if (checking) {
                 return checking;
             }
-            // Once out of date, there's nothing more to find, unless it was because the plugin was turned off
-            // (it may be turned back on).
-            if ((outdated && !turnedOff) || (!force && Date.now() - lastCheck < RECHECK_MS)) {
+            // Once out of date, there's little more to find: only the regular (forced) checks, and while the
+            // plugin is turned off (it may be turned back on), ask again, in case it went back to this page's build.
+            if ((outdated && !turnedOff && !force) || (!force && Date.now() - lastCheck < RECHECK_MS)) {
                 return Promise.resolve(outdated);
             }
             lastCheck = Date.now();
@@ -354,6 +354,7 @@ const JF_WEB = (function () {
             if (document.visibilityState !== 'visible') {
                 return;
             }
+            const visibleAt = Date.now();
             // A start missed while hidden counts for this return to the tab only.
             const missed = missedItem;
             missedItem = null;
@@ -393,7 +394,8 @@ const JF_WEB = (function () {
             // Not near the end: stopping there would mark it played and clear its resume point.
             const runtime = ((state && state.NowPlayingItem && state.NowPlayingItem.RunTimeTicks) || 0) / 1e7;
             const nearEnd = runtime > 0 && position > runtime * 0.9;
-            if ((video.paused || missedStart) && !nearEnd && await okToReloadPlayer(pm)) {
+            if ((video.paused || missedStart) && !nearEnd && await okToReloadPlayer(pm)
+                && !userActedSince(visibleAt) && document.visibilityState === 'visible' && inPlayer()) {
                 reloadPage(log, { paused: video.paused, pm });
             }
         });
@@ -423,6 +425,7 @@ const JF_WEB = (function () {
             const newStream = src !== lastSrc;
             lastSrc = src;
             if (!newStream) {
+                lastItem = currentItem() || lastItem; // in case it showed up late when the stream started
                 check(false);
                 return;
             }
@@ -458,7 +461,7 @@ const JF_WEB = (function () {
                     const pm = playbackManager() || findPlaybackManager('jf-update', true, () => {}, true);
                     // Not while you're using the player (Skip Intro, a menu, a scrub): leave it for later.
                     if (pm && canRestore() && !userActedSince(streamAt) && await okToReloadPlayer(pm)
-                        && currentItem() === itemId && !userActedSince(streamAt)) {
+                        && currentItem() === itemId && !userActedSince(streamAt) && document.visibilityState === 'visible') {
                         reloadPage(log, { paused: video ? video.paused : false, pm });
                     }
                 }
@@ -466,6 +469,7 @@ const JF_WEB = (function () {
         }, true);
         document.addEventListener('pause', (e) => {
             if (e.target instanceof HTMLVideoElement && inPlayer()) {
+                lastItem = currentItem() || lastItem;
                 check(false);
             }
         }, true);
@@ -759,11 +763,6 @@ const JF_WEB = (function () {
                     if (!(e.target instanceof HTMLVideoElement) || e.target !== playingVideo()) {
                         return;
                     }
-                    if (userActedSince(started)) {
-                        // You've picked something yourself since: leave it alone.
-                        document.removeEventListener('playing', checkItem, true);
-                        return;
-                    }
                     const player = pm.getCurrentPlayer();
                     if (!player) {
                         return; // not set up yet: look at the next one
@@ -776,7 +775,9 @@ const JF_WEB = (function () {
                     } catch (err) {
                         return;
                     }
-                    if (now && now !== saved.itemId) {
+                    // Only a shift within the restored queue is corrected (on an iPad your own tap starts it); any
+                    // other video is one you picked yourself.
+                    if (now && now !== saved.itemId && saved.ids.includes(now)) {
                         log('the queue came back shifted; starting the right video on its own');
                         if (saved.paused) {
                             armPaused(); // the right one comes back paused too
@@ -873,7 +874,7 @@ const JF_WEB = (function () {
         const player = inPlayer();
         toast({
             key: UPDATE_TOAST,
-            text: `${list} ${names.length > 1 ? 'have' : 'has'} a new version or settings. `
+            text: `${list} changed on the server (a new version, new settings, or turned off). `
                 + (player && anOutdatedCopyReloads()
                     ? 'The page reloads at a good moment, such as the next video, or reload now.'
                     : 'Reload to use the new version.'),
