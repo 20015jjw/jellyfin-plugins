@@ -183,7 +183,7 @@
                     : `You finished ${finished}${from ? ' on ' + from : ''}; ${nextName} is next.`;
                 showBanner(text, 'Open', () => {
                     location.hash = '#/details?id=' + nextId;
-                });
+                }, false);
             }
         } else {
             log(`${trigger}: nothing to do (${pick(result, 'Reason') || 'no reason given'})`);
@@ -249,9 +249,10 @@
     // ---- the banner ---------------------------------------------------------------------------------------
 
     // A toast in the plugins' shared stack (Shared/jf-web.js). A new one replaces the last. While it's up,
-    // with its Undo or Back, the page doesn't reload for a plugin update; closing it ends that.
-    function showBanner(text, actionLabel, action) {
-        JF_WEB.toast({ key: 'tidy-continue-watching', text, actionLabel, action, durationMs: BANNER_MS, holdsReload: true });
+    // with its Undo or Back, the page doesn't reload for a plugin update; closing it ends that. (Open, which
+    // moved nothing, doesn't hold.)
+    function showBanner(text, actionLabel, action, holdsReload = true) {
+        JF_WEB.toast({ key: 'tidy-continue-watching', text, actionLabel, action, durationMs: BANNER_MS, holdsReload });
     }
 
     function formatTicks(ticks) {

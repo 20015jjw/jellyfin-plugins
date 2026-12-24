@@ -42,7 +42,7 @@ const JF_WEB = (function () {
             if (manager === null) {
                 return null;
             }
-            manager = findPlaybackManager(tag, true, log);
+            manager = findPlaybackManager(tag, true, log, true);
             log(manager ? 'using the playback manager' : 'playback manager not found; using fallbacks');
             return manager;
         };
@@ -55,10 +55,11 @@ const JF_WEB = (function () {
      * @param {boolean} playing Only accept it if it has a player playing right now (the sure sign that it's
      *     the page's live instance).
      * @param {(...args: any[]) => void} log Where to log errors.
+     * @param {boolean} [force] Scan now even if a scan failed in the last few seconds.
      * @returns {any} The playback manager, or null.
      */
-    function findPlaybackManager(tag, playing, log) {
-        const modules = playbackManagerModules(tag, log);
+    function findPlaybackManager(tag, playing, log, force) {
+        const modules = playbackManagerModules(tag, log, force);
         for (const id of (modules && modules.ids) || []) {
             try {
                 // webpack keeps one instance of each module, so this is the page's own one.
@@ -83,8 +84,8 @@ const JF_WEB = (function () {
      * module in the page, so it's done once when it works, and at most every 5 seconds while it doesn't (the
      * module may be in a part of the web client that hasn't loaded yet).
      */
-    function playbackManagerModules(tag, log) {
-        if (pmModules || Date.now() - lastScan < 5000) {
+    function playbackManagerModules(tag, log, force) {
+        if (pmModules || (!force && Date.now() - lastScan < 5000)) {
             return pmModules;
         }
         lastScan = Date.now();
@@ -274,7 +275,9 @@ const JF_WEB = (function () {
                     return;
                 }
                 // The other plugins' checks for a new video go first (Tidy Continue Watching may move on to
-                // another episode, and then holds reloads off while its Back is up).
+                // another episode, and then holds reloads off while its Back is up). Their own listeners for this
+                // event may not have run yet, so give them a moment to put their holds in place.
+                await new Promise((resolve) => setTimeout(resolve, 300));
                 if (await whenNotHeld(5000) && lastItem === itemId && inPlayer() && currentItem() === itemId) {
                     const video = playingVideo();
                     reloadPage(log, { paused: video ? video.paused : false, pm: playbackManager() });
@@ -345,9 +348,8 @@ const JF_WEB = (function () {
             const item = state && state.NowPlayingItem;
             if (item && item.Id) {
                 const ps = state.PlayState || {};
-                // For a run of one show's episodes, the episode is enough: given one, the web client queues the
-                // next 100 from it itself. Anything else (a playlist, shuffle, other items) is given back, as much
-                // of it as fits.
+                // The queue comes back as it was (a show's episodes, a playlist, shuffle, a selection), as much of
+                // it as fits.
                 let ids = [item.Id];
                 let startIndex = 0;
                 try {
@@ -359,14 +361,11 @@ const JF_WEB = (function () {
                     if (index < 0) {
                         index = playlist.findIndex((i) => i.Id === item.Id);
                     }
-                    const current = playlist[index];
-                    const shuffled = typeof pm.getQueueShuffleMode === 'function' && pm.getQueueShuffleMode(player) === 'Shuffle';
-                    const oneShow = current && current.Type === 'Episode' && current.SeriesId && !shuffled
-                        && playlist.every((i) => i.Type === 'Episode' && i.SeriesId === current.SeriesId);
-                    if (playlist.length > 1 && index >= 0 && !oneShow) {
-                        // Not the whole of a long queue: the ids go in the address of the request that fetches them.
+                    if (playlist.length > 1 && index >= 0) {
+                        // Not the whole of a very long queue: the ids go in the address of the request that fetches
+                        // them. 100 ahead is as many as the web client queues for a show by itself.
                         const from = Math.max(0, index - 10);
-                        ids = playlist.slice(from, index + 51).map((i) => i.Id);
+                        ids = playlist.slice(from, index + 101).map((i) => i.Id);
                         startIndex = index - from;
                     }
                 } catch (err) {
@@ -383,6 +382,12 @@ const JF_WEB = (function () {
                     subtitleStreamIndex: ps.SubtitleStreamIndex,
                     paused: video.paused,
                 }));
+                if (held()) {
+                    // Something started holding reloads off while the queue was read: not now after all.
+                    sessionStorage.removeItem(RESTORE_KEY);
+                    reloads.reloading = false;
+                    return;
+                }
                 log(`reloading for the update; ${item.Name} comes back at the same spot`
                     + (ids.length > 1 ? `, in its queue of ${ids.length}` : ''));
                 try {
@@ -571,7 +576,9 @@ const JF_WEB = (function () {
 .jfp-toast .jfp-action { background: #00a4dc; color: #fff; }
 .jfp-toast .jfp-close { background: transparent; color: rgba(255,255,255,.7); padding: .45em .5em; font-size: 18px; }`;
         document.head.appendChild(style);
-        const box = document.createElement('div');
+        // A copy with another shared-code version may have made the container already: use the same one, so
+        // the two never sit on top of each other.
+        const box = document.querySelector('.jfp-toasts') || document.createElement('div');
         box.className = 'jfp-toasts';
         const items = new Map(); // key -> { el, timer }, oldest first
         let count = 0;
