@@ -87,7 +87,9 @@ reloads itself at a moment that costs nothing:
   (home, libraries, a show's page; no dialog open, nothing being typed, no music playing). Not on the
   Dashboard, where you may be changing those very settings.
 
-Fullscreen doesn't survive a reload: browsers only enter it on a tap or click. While a video plays, a
+Fullscreen doesn't survive a reload: browsers only enter it on a tap or click. A reload in the player
+restarts playback, which Jellyfin counts as another play of that video. It never happens during live TV or a
+SyncPlay group, while you're using the player, or in a video's last 10% (where stopping would mark it played). While a video plays, a
 notice says the page will reload at a good moment (such as the next video), with a **Reload** button to do it now. The plugins' messages
 share one stack at the top of the page, so they never cover each other; while a Tidy Continue Watching
 message with Undo or Back is up, the page doesn't reload.

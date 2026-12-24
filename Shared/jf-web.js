@@ -245,21 +245,29 @@ const JF_WEB = (function () {
         let turnedOff = false;
         const canRestore = () => !turnedOff;
 
-        /**
-         * Right before reloading in the player by itself: look at the server once more (the plugin may have
-         * been turned off or removed since the update was found), and stay out of a SyncPlay group's way.
-         */
-        async function okToReloadPlayer() {
-            if (inSyncPlayGroup()) {
-                return false;
-            }
+        /** Looks at the server again now, even if this copy already knows it's out of date. */
+        async function lookAgain() {
             if (!checking) {
                 checking = fetchBuild().finally(() => {
                     checking = null;
                 });
             }
             await checking;
-            return outdated && canRestore();
+            return outdated;
+        }
+
+        /**
+         * Right before reloading in the player by itself: what's playing must be something that can be started
+         * again at the same spot (not live TV), not in a SyncPlay group, and the server must still say so (the
+         * plugin may have been turned off or removed, or its settings changed back, since).
+         */
+        async function okToReloadPlayer(pm) {
+            const state = pm && pm.getCurrentPlayer() && pm.getPlayerState(pm.getCurrentPlayer());
+            const item = state && state.NowPlayingItem;
+            if (!item || item.Type === 'TvChannel' || !item.RunTimeTicks || inSyncPlayGroup()) {
+                return false;
+            }
+            return (await lookAgain()) && canRestore();
         }
         if (!shared.copies.includes(pluginName)) {
             shared.copies.push(pluginName);
@@ -289,12 +297,15 @@ const JF_WEB = (function () {
                 if (response.status === 404) {
                     // Uninstalled: the page should drop this copy, but like a turned-off plugin it won't be on the
                     // reloaded page to start the video again.
+                    const wasGone = turnedOff;
                     turnedOff = true;
                     setNoRestore(pluginName, true);
                     if (!outdated) {
                         outdated = true;
                         log('this plugin is gone from the server; the page reloads at the next good moment');
                         addToNotice(pluginName);
+                    } else if (!wasGone) {
+                        showUpdateToast(); // its wording depends on it
                     }
                     return outdated;
                 }
@@ -340,7 +351,13 @@ const JF_WEB = (function () {
         };
 
         document.addEventListener('visibilitychange', async () => {
-            if (document.visibilityState !== 'visible' || !(await check(false))) {
+            if (document.visibilityState !== 'visible') {
+                return;
+            }
+            // A start missed while hidden counts for this return to the tab only.
+            const missed = missedItem;
+            missedItem = null;
+            if (!(await check(false))) {
                 return;
             }
             if (!inPlayer()) {
@@ -349,7 +366,7 @@ const JF_WEB = (function () {
                     const lookedAt = Date.now();
                     await new Promise((resolve) => setTimeout(resolve, 1000));
                     if (document.visibilityState === 'visible' && !inPlayer() && nothingToLose()
-                        && !userActedSince(lookedAt)) {
+                        && !userActedSince(lookedAt) && await lookAgain()) {
                         reloadPage(log, null);
                     }
                 }
@@ -358,9 +375,6 @@ const JF_WEB = (function () {
             // The other plugins' own checks for a tab that's back go first: they hold reloads off while they run
             // (Tidy Continue Watching moving a paused player to where another device got to), and for a while
             // after moving it. If they're still holding after that, the reload waits for the next episode.
-            // A start missed while hidden counts for this return to the tab only.
-            const missed = missedItem;
-            missedItem = null;
             await new Promise((resolve) => setTimeout(resolve, 500));
             if (!(await whenNotHeld(5000))) {
                 return;
@@ -376,7 +390,10 @@ const JF_WEB = (function () {
             const state = pm.getPlayerState(pm.getCurrentPlayer());
             const position = ((state && state.PlayState && state.PlayState.PositionTicks) || 0) / 1e7;
             const missedStart = missed !== null && missed === currentItem() && position < 90;
-            if ((video.paused || missedStart) && await okToReloadPlayer()) {
+            // Not near the end: stopping there would mark it played and clear its resume point.
+            const runtime = ((state && state.NowPlayingItem && state.NowPlayingItem.RunTimeTicks) || 0) / 1e7;
+            const nearEnd = runtime > 0 && position > runtime * 0.9;
+            if ((video.paused || missedStart) && !nearEnd && await okToReloadPlayer(pm)) {
                 reloadPage(log, { paused: video.paused, pm });
             }
         });
@@ -410,6 +427,7 @@ const JF_WEB = (function () {
                 return;
             }
             const before = lastItem;
+            const streamAt = Date.now();
             (async () => {
                 let itemId = currentItem();
                 for (let i = 0; i < 8 && (itemId === null || itemId === before); i++) {
@@ -438,7 +456,9 @@ const JF_WEB = (function () {
                     && document.visibilityState === 'visible') {
                     const video = playingVideo();
                     const pm = playbackManager() || findPlaybackManager('jf-update', true, () => {}, true);
-                    if (pm && canRestore() && await okToReloadPlayer() && currentItem() === itemId) {
+                    // Not while you're using the player (Skip Intro, a menu, a scrub): leave it for later.
+                    if (pm && canRestore() && !userActedSince(streamAt) && await okToReloadPlayer(pm)
+                        && currentItem() === itemId && !userActedSince(streamAt)) {
                         reloadPage(log, { paused: video ? video.paused : false, pm });
                     }
                 }
@@ -626,11 +646,17 @@ const JF_WEB = (function () {
             return;
         }
         const started = Date.now();
+        let lastForcedScan = 0;
         const tryStart = () => {
             const api = window.ApiClient;
             const ready = api && api.getCurrentUserId && api.getCurrentUserId()
                 && document.querySelector('.mainAnimatedPage:not(.hide), .page:not(.hide)');
-            const pm = ready && findPlaybackManager('jf-restore', false, log, true);
+            // A fresh scan at most every 2 seconds (each reads every module's source).
+            const force = Date.now() - lastForcedScan > 2000;
+            if (force) {
+                lastForcedScan = Date.now();
+            }
+            const pm = ready && findPlaybackManager('jf-restore', false, log, force);
             if (!pm) {
                 if (Date.now() - started < 20000) {
                     setTimeout(tryStart, 300);
@@ -659,7 +685,7 @@ const JF_WEB = (function () {
                     }
                 };
                 const onPlay = (e) => {
-                    if (!(e.target instanceof HTMLVideoElement)) {
+                    if (!(e.target instanceof HTMLVideoElement) || e.target !== playingVideo()) {
                         return;
                     }
                     document.removeEventListener('play', onPlay, true);
@@ -669,7 +695,7 @@ const JF_WEB = (function () {
                     }
                 };
                 const onPlaying = (e) => {
-                    if (e.target instanceof HTMLVideoElement) {
+                    if (e.target instanceof HTMLVideoElement && e.target === playingVideo()) {
                         if (ownAttempt && !userActedSince(restoredAt)) {
                             e.target.pause();
                         }
@@ -677,7 +703,7 @@ const JF_WEB = (function () {
                     }
                 };
                 const onPause = (e) => {
-                    if (e.target instanceof HTMLVideoElement && ownAttempt) {
+                    if (e.target instanceof HTMLVideoElement && e.target === playingVideo() && ownAttempt) {
                         disarm(); // refused before it started
                     }
                 };
@@ -730,7 +756,7 @@ const JF_WEB = (function () {
             // just the right one.
             if (saved.itemId) {
                 const checkItem = (e) => {
-                    if (!(e.target instanceof HTMLVideoElement)) {
+                    if (!(e.target instanceof HTMLVideoElement) || e.target !== playingVideo()) {
                         return;
                     }
                     if (userActedSince(started)) {
