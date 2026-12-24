@@ -73,10 +73,20 @@ listing the last touches and what the script made of them: where each one landed
 tap, swipe or hold, and whether the browser cancelled it. It stays on in that browser until you open
 `?pgdebug=0`.
 
-**After an update:** an open page keeps running the old script until it's reloaded. The script checks
-now and then (when the page comes back on screen, and every 10 minutes), and if the server has a newer
-one, shows *"… was updated. Reload to use the new version. [Reload]"* (over a video only for a moment,
-then again when you leave the player). Changing the plugin's settings counts too.
+**After an update:** an open page keeps running the old script until it's reloaded, so the script
+checks now and then (when the page comes back on screen, when you pause, and every 10 minutes) whether
+the server has a newer one. Changing the plugin's settings counts too. Once it's out of date, the page
+reloads itself at a moment that costs nothing:
+
+- **In the player, when the next episode starts** (or any other video): the page reloads and starts that
+  episode again, at the same spot.
+- **In the player, when you come back to the page with the video paused:** it reloads and comes back to the
+  same spot, still paused, with the same audio and subtitle tracks.
+- **Anywhere else, when you come back to the page** (except the Dashboard, where you may be changing those
+  very settings): it just reloads.
+
+Fullscreen doesn't survive a reload: browsers only enter it on a tap or click. While a video plays, a
+notice says the page will reload at the next episode, with a **Reload** button to do it now.
 
 ## Install
 
