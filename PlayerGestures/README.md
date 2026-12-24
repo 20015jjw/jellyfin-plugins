@@ -90,7 +90,7 @@ reloads itself at a moment that costs nothing:
 Fullscreen doesn't survive a reload: browsers only enter it on a tap or click. A reload in the player
 restarts playback, which Jellyfin counts as another play of that video. It never happens during live TV or a
 SyncPlay group, while you're using the player, or in a video's last 10% (where stopping would mark it played). While a video plays, a
-notice says the page will reload at a good moment (such as the next video), with a **Reload** button to do it now. The plugins' messages
+notice says the page may reload by itself at a good moment (such as the next video), with a **Reload** button to do it now. The plugins' messages
 share one stack at the top of the page, so they never cover each other; while a Tidy Continue Watching
 message with Undo or Back is up, the page doesn't reload.
 

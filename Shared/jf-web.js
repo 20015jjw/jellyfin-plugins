@@ -264,13 +264,20 @@ const JF_WEB = (function () {
 
         /**
          * Right before reloading in the player by itself: what's playing must be something that can be started
-         * again at the same spot (not live TV), not in a SyncPlay group, and the server must still say so (the
-         * plugin may have been turned off or removed, or its settings changed back, since).
+         * again at the same spot (not live TV), not in a SyncPlay group, picture in picture or AirPlay, and the
+         * server must still say so (the plugin may have been turned off or removed, or its settings changed
+         * back, since).
          */
         async function okToReloadPlayer(pm) {
             const state = pm && pm.getCurrentPlayer() && pm.getPlayerState(pm.getCurrentPlayer());
             const item = state && state.NowPlayingItem;
             if (!item || item.Type === 'TvChannel' || !item.RunTimeTicks || inSyncPlayGroup() !== false) {
+                return false;
+            }
+            // Picture in picture or AirPlay would end, and only a tap can start them again.
+            const video = playingVideo();
+            if (document.pictureInPictureElement || (video && (video.webkitPresentationMode === 'picture-in-picture'
+                || video.webkitCurrentPlaybackTargetIsWireless))) {
                 return false;
             }
             return (await lookAgain()) && canRestore();
@@ -329,10 +336,16 @@ const JF_WEB = (function () {
                 // proxy's login page, say) tells nothing.
                 const older = !match && /^\{\nconst [A-Z_]+_CONFIG = /.test(text)
                     && /javascript/i.test(response.headers.get('Content-Type') || '');
-                if (older && !outdated) {
-                    outdated = true;
-                    log('the server has an older version of this plugin; the page reloads at the next good moment');
-                    addToNotice(pluginName);
+                if (older) {
+                    // Its script can't start the video again after a reload, like a removed plugin's.
+                    turnedOff = true;
+                    setNoRestore(pluginName, true);
+                    if (!outdated) {
+                        outdated = true;
+                        log('the server has an older version of this plugin; the page reloads at the next good moment');
+                        addToNotice(pluginName);
+                    }
+                    return outdated;
                 }
                 const wasOff = turnedOff;
                 if (match) {
@@ -386,8 +399,10 @@ const JF_WEB = (function () {
                 if (nothingToLose()) {
                     const lookedAt = Date.now();
                     await new Promise((resolve) => setTimeout(resolve, 1000));
-                    if (document.visibilityState === 'visible' && !inPlayer() && nothingToLose()
-                        && !userActedSince(lookedAt) && await lookAgain()) {
+                    const stillFine = () => document.visibilityState === 'visible' && !inPlayer() && nothingToLose()
+                        && !userActedSince(lookedAt);
+                    // And again after asking the server, which takes a moment of its own.
+                    if (stillFine() && await lookAgain() && stillFine()) {
                         reloadPage(log, null);
                     }
                 }
@@ -443,6 +458,7 @@ const JF_WEB = (function () {
                 return;
             }
             const newStream = src !== lastSrc;
+            const firstStream = lastSrc === null;
             lastSrc = src;
             if (!newStream) {
                 lastItem = currentItem() || lastItem; // in case it showed up late when the stream started
@@ -460,8 +476,10 @@ const JF_WEB = (function () {
                 if (itemId) {
                     lastItem = itemId;
                 }
-                // The first video since the page loaded counts too: the update may have been found while you browsed.
-                if (itemId === null || itemId === before || !outdated) {
+                // The first video since the page loaded counts too (the update may have been found while you browsed).
+                // Otherwise, if the previous item was never known, there's no telling a new video from a new
+                // stream of the same one: leave it.
+                if (itemId === null || itemId === before || (before === null && !firstStream) || !outdated) {
                     check(false);
                     return;
                 }
@@ -747,24 +765,43 @@ const JF_WEB = (function () {
                 // say so, rather than leave a paused video with no explanation.
                 const restartedAt = Date.now();
                 let playingSeen = false;
+                let playSeen = false;
                 const onPlaying = () => {
                     playingSeen = true;
                 };
+                // A play that was allowed and then paused (from a phone, headphones, a media key) isn't a refusal.
+                const onPlayEvent = (e) => {
+                    if (e.target === playingVideo()) {
+                        playSeen = true;
+                    }
+                };
+                const onPauseEvent = (e) => {
+                    if (e.target === playingVideo() && playSeen) {
+                        playingSeen = true; // treat as started: no toast
+                    }
+                };
                 document.addEventListener('playing', onPlaying, true);
+                document.addEventListener('play', onPlayEvent, true);
+                document.addEventListener('pause', onPauseEvent, true);
+                const stopLooking = () => {
+                    document.removeEventListener('playing', onPlaying, true);
+                    document.removeEventListener('play', onPlayEvent, true);
+                    document.removeEventListener('pause', onPauseEvent, true);
+                };
                 const look = () => {
                     const video = playingVideo();
                     if (playingSeen || userActedSince(restartedAt)) {
-                        document.removeEventListener('playing', onPlaying, true);
+                        stopLooking();
                     } else if (inPlayer() && video && video.paused && (video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA
                         || (video.readyState >= HTMLMediaElement.HAVE_METADATA && video.networkState !== HTMLMediaElement.NETWORK_LOADING))) {
                         // Loaded (or done loading what it will without playing), yet not playing: the browser
                         // refused to start it.
-                        document.removeEventListener('playing', onPlaying, true);
+                        stopLooking();
                         toast({ key: UPDATE_TOAST, text: 'Reloaded for a plugin update. Tap play to carry on.', durationMs: 8000 });
                     } else if (Date.now() - restartedAt < 30000) {
                         setTimeout(look, 1000); // still loading
                     } else {
-                        document.removeEventListener('playing', onPlaying, true);
+                        stopLooking();
                     }
                 };
                 setTimeout(look, 3000);
@@ -808,13 +845,19 @@ const JF_WEB = (function () {
                         if (saved.paused) {
                             armPaused(); // the right one comes back paused too
                         }
-                        pm.play({
-                            ids: [saved.itemId],
-                            serverId: saved.serverId || api.serverId(),
-                            startPositionTicks: Math.round(saved.ticks),
-                            mediaSourceId: saved.mediaSourceId,
-                            audioStreamIndex: saved.audioStreamIndex,
-                            subtitleStreamIndex: saved.subtitleStreamIndex,
+                        // The queue the server returned, from the right item.
+                        Promise.resolve(pm.getPlaylist(player)).catch(() => []).then((playlist) => {
+                            const ids = (playlist || []).map((i) => i.Id);
+                            const at = ids.indexOf(saved.itemId);
+                            pm.play({
+                                ids: at >= 0 ? ids : [saved.itemId],
+                                startIndex: at >= 0 ? at : 0,
+                                serverId: saved.serverId || api.serverId(),
+                                startPositionTicks: Math.round(saved.ticks),
+                                mediaSourceId: saved.mediaSourceId,
+                                audioStreamIndex: saved.audioStreamIndex,
+                                subtitleStreamIndex: saved.subtitleStreamIndex,
+                            });
                         });
                     }
                 };
@@ -902,7 +945,7 @@ const JF_WEB = (function () {
             key: UPDATE_TOAST,
             text: `${list} changed on the server (a new version, new settings, or turned off). `
                 + (player && anOutdatedCopyReloads()
-                    ? 'The page reloads at a good moment, such as the next video, or reload now.'
+                    ? 'The page may reload by itself at a good moment, such as the next video, or reload now.'
                     : 'Reload to use the new version.'),
             actionLabel: 'Reload',
             action: () => {
