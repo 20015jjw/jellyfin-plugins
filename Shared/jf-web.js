@@ -18,7 +18,7 @@ const JF_WEB = (function () {
     const shared = window.__jfPluginsShared || (window.__jfPluginsShared = {});
     const defaults = {
         toasts: null, updated: [], updateDismissed: false, updateHooked: false,
-        holds: [], reloading: false, restoredPausedAt: 0, noRestore: [], copies: [],
+        holds: [], reloading: false, forced: false, restoredPausedAt: 0, restoredToken: null, noRestore: [], copies: [],
     };
     Object.keys(defaults).forEach((k) => {
         if (!(k in shared)) {
@@ -285,9 +285,15 @@ const JF_WEB = (function () {
             try {
                 const response = await fetch(ownSrc, { cache: 'no-cache', credentials: 'same-origin' });
                 if (response.status === 404) {
-                    // Uninstalled: like turned off, it won't be on the reloaded page to start the video again.
+                    // Uninstalled: the page should drop this copy, but like a turned-off plugin it won't be on the
+                    // reloaded page to start the video again.
                     turnedOff = true;
                     setNoRestore(pluginName, true);
+                    if (!outdated) {
+                        outdated = true;
+                        log('this plugin is gone from the server; the page reloads at the next good moment');
+                        addToNotice(pluginName);
+                    }
                     return outdated;
                 }
                 if (!response.ok) {
@@ -350,6 +356,9 @@ const JF_WEB = (function () {
             // The other plugins' own checks for a tab that's back go first: they hold reloads off while they run
             // (Tidy Continue Watching moving a paused player to where another device got to), and for a while
             // after moving it. If they're still holding after that, the reload waits for the next episode.
+            // A start missed while hidden counts for this return to the tab only.
+            const missed = missedItem;
+            missedItem = null;
             await new Promise((resolve) => setTimeout(resolve, 500));
             if (!(await whenNotHeld(5000))) {
                 return;
@@ -364,8 +373,7 @@ const JF_WEB = (function () {
             // costs a few seconds of it, not more).
             const state = pm.getPlayerState(pm.getCurrentPlayer());
             const position = ((state && state.PlayState && state.PlayState.PositionTicks) || 0) / 1e7;
-            const missedStart = missedItem !== null && missedItem === currentItem() && position < 90;
-            missedItem = null;
+            const missedStart = missed !== null && missed === currentItem() && position < 90;
             if ((video.paused || missedStart) && await okToReloadPlayer()) {
                 reloadPage(log, { paused: video.paused, pm });
             }
@@ -488,10 +496,14 @@ const JF_WEB = (function () {
      * @param {boolean} [force] You asked for it (the Reload button): don't let holds stop it.
      */
     async function reloadPage(log, video, force) {
+        if (force) {
+            reloads.forced = true; // remembered, in case an automatic attempt under way gives up
+        }
         if (reloads.reloading) {
             return; // another plugin's copy is already on it
         }
         reloads.reloading = true;
+        const forced = () => force || reloads.forced;
         try {
             const pm = video && video.pm;
             const player = pm && pm.getCurrentPlayer();
@@ -525,29 +537,39 @@ const JF_WEB = (function () {
                 } catch (err) {
                     log('could not read the queue; only this item comes back', err);
                 }
+                // The video may have moved on while the queue was read.
+                let latest = ps;
+                try {
+                    const fresh = pm.getCurrentPlayer() && pm.getPlayerState(pm.getCurrentPlayer());
+                    if (fresh && fresh.NowPlayingItem && fresh.NowPlayingItem.Id === item.Id && fresh.PlayState) {
+                        latest = fresh.PlayState;
+                    }
+                } catch (err) {
+                    // keep the first reading
+                }
                 const record = JSON.stringify({
                     at: Date.now(),
                     ids,
                     startIndex,
                     itemId: item.Id,
                     serverId: item.ServerId,
-                    ticks: ps.PositionTicks || 0,
-                    mediaSourceId: ps.MediaSourceId,
-                    audioStreamIndex: ps.AudioStreamIndex,
-                    subtitleStreamIndex: ps.SubtitleStreamIndex,
+                    ticks: latest.PositionTicks || 0,
+                    mediaSourceId: latest.MediaSourceId,
+                    audioStreamIndex: latest.AudioStreamIndex,
+                    subtitleStreamIndex: latest.SubtitleStreamIndex,
                     paused: video.paused,
                 });
                 try {
                     sessionStorage.setItem(RESTORE_KEY, record);
                 } catch (err) {
-                    if (!force) {
+                    if (!forced()) {
                         // Reloading now would lose the video: wait for a moment outside the player instead.
                         log('could not remember the video, so not reloading in the player', err);
                         reloads.reloading = false;
                         return;
                     }
                 }
-                if (held() && !force) {
+                if (held() && !forced()) {
                     // Something started holding reloads off while the queue was read: not now after all.
                     sessionStorage.removeItem(RESTORE_KEY);
                     reloads.reloading = false;
@@ -563,7 +585,7 @@ const JF_WEB = (function () {
                 } catch (err) {
                     // reload anyway; the server ends the old playback on its own
                 }
-            } else if (video && !force) {
+            } else if (video && !forced()) {
                 // In the player, but what's playing can't be read just now: reloading would lose it.
                 reloads.reloading = false;
                 return;
@@ -572,7 +594,7 @@ const JF_WEB = (function () {
             }
         } catch (err) {
             log('could not remember the video before reloading', err);
-            if (video && !force) {
+            if (video && !forced()) {
                 reloads.reloading = false; // reloading now would lose it
                 return;
             }
@@ -606,29 +628,31 @@ const JF_WEB = (function () {
             const api = window.ApiClient;
             const ready = api && api.getCurrentUserId && api.getCurrentUserId()
                 && document.querySelector('.mainAnimatedPage:not(.hide), .page:not(.hide)');
-            const pm = ready && findPlaybackManager('jf-restore', false, log);
+            const pm = ready && findPlaybackManager('jf-restore', false, log, true);
             if (!pm) {
                 if (Date.now() - started < 20000) {
                     setTimeout(tryStart, 300);
                 } else {
                     log('could not start the video again after reloading');
+                    toast({ key: UPDATE_TOAST, text: "Reloaded for a plugin update, but the video couldn't be started again.", durationMs: 10000 });
                 }
                 return;
             }
             log('starting the video again after reloading');
-            if (saved.paused) {
+            const armPaused = () => {
                 // It was paused: pause it again as soon as it starts (an iPad may not start it at all
                 // without a tap, which leaves it paused anyway).
                 // Only the restart's own attempt to play is paused again: it begins with a 'play' event soon
                 // after (the stream may still take a while to start). If the browser refuses it (an iPad), or
                 // the first play comes later or from you (a tap, Control Center, a remote), nothing is paused.
                 const restoredAt = Date.now();
+                const token = {};
                 let ownAttempt = false;
                 const disarm = () => {
                     document.removeEventListener('play', onPlay, true);
                     document.removeEventListener('playing', onPlaying, true);
                     document.removeEventListener('pause', onPause, true);
-                    if (reloads.restoredPausedAt === restoredAt) {
+                    if (reloads.restoredToken === token) {
                         reloads.restoredPausedAt = 0;
                     }
                 };
@@ -657,10 +681,14 @@ const JF_WEB = (function () {
                 };
                 // Until then, it's still the paused video coming back, not a fresh start (see quietStart).
                 reloads.restoredPausedAt = restoredAt;
+                reloads.restoredToken = token;
                 document.addEventListener('play', onPlay, true);
                 document.addEventListener('playing', onPlaying, true);
                 document.addEventListener('pause', onPause, true);
                 setTimeout(disarm, 3 * 60 * 1000);
+            };
+            if (saved.paused) {
+                armPaused();
             }
             if (!saved.paused) {
                 // A browser may refuse to start sound without a tap (iPad Safari does, after a reload): then
@@ -715,6 +743,9 @@ const JF_WEB = (function () {
                     }
                     if (now && now !== saved.itemId) {
                         log('the queue came back shifted; starting the right video on its own');
+                        if (saved.paused) {
+                            armPaused(); // the right one comes back paused too
+                        }
                         pm.play({
                             ids: [saved.itemId],
                             serverId: saved.serverId || api.serverId(),

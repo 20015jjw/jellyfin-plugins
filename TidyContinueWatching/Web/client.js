@@ -158,6 +158,7 @@
                 const verb = trigger === 'visible' ? 'Updated' : 'Jumped';
                 showBanner(`${verb} to ${formatTicks(target)}, where you got to${from ? ' on ' + from : ''}.`, 'Undo', () => {
                     busyUntil = Date.now() + 5000;
+                    JF_WEB.holdReload(5000); // closing the banner ends its hold; a reload mustn't beat the seek
                     seek(now.ticks, now.runtimeTicks);
                 });
             }
