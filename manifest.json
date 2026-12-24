@@ -34,6 +34,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "1.5.0.0",
+        "changelog": "Open pages now pick up plugin updates by themselves, without a reload and without interrupting the video. Messages no longer cover each other. Refresh pages that are already open one last time.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/20015jjw/jellyfin-plugins/releases/download/TidyContinueWatching-v1.5.0.0/tidy-continue-watching_1.5.0.0.zip",
+        "checksum": "f8585a151248e5cb581a03b9b8a8c806",
+        "timestamp": "2026-12-24T11:06:38Z"
+      },
+      {
         "version": "1.4.2.0",
         "changelog": "When another device finishes an episode you were partway through, resuming now moves on to the next episode even if it hasn't been started yet (from the beginning).",
         "targetAbi": "12.4.0.0",
