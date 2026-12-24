@@ -18,7 +18,7 @@ const JF_WEB = (function () {
     const shared = window.__jfPluginsShared || (window.__jfPluginsShared = {});
     const defaults = {
         toasts: null, updated: [], updateDismissed: false, updateHooked: false,
-        holds: [], reloading: false, restoredPausedAt: 0,
+        holds: [], reloading: false, restoredPausedAt: 0, noRestore: [],
     };
     Object.keys(defaults).forEach((k) => {
         if (!(k in shared)) {
@@ -208,24 +208,46 @@ const JF_WEB = (function () {
         let turnedOff = false;
         const canRestore = () => !turnedOff;
 
-        async function check(force) {
-            if (outdated || (!force && Date.now() - lastCheck < RECHECK_MS)) {
-                return outdated;
+        let checking = null; // a check under way, which callers in the meantime wait for
+
+        function check(force) {
+            if (checking) {
+                return checking;
+            }
+            // Once out of date, there's nothing more to find, unless it was because the plugin was turned off
+            // (it may be turned back on).
+            if ((outdated && !turnedOff) || (!force && Date.now() - lastCheck < RECHECK_MS)) {
+                return Promise.resolve(outdated);
             }
             lastCheck = Date.now();
+            checking = fetchBuild().finally(() => {
+                checking = null;
+            });
+            return checking;
+        }
+
+        async function fetchBuild() {
             try {
                 const response = await fetch(ownSrc, { cache: 'no-cache', credentials: 'same-origin' });
                 if (!response.ok) {
-                    return false; // the server is restarting, or the plugin was removed
+                    return outdated; // the server is restarting, or the plugin was removed
                 }
                 const text = await response.text();
                 const match = /const JF_PAGE_BUILD = "([0-9a-f]+)"/.exec(text);
-                if (match && match[1] !== JF_PAGE_BUILD) {
+                const wasOff = turnedOff;
+                if (match) {
+                    // Turned off: the reloaded page won't have this plugin's script (see restoreAfterReload). Turned
+                    // back on, the build may be the page's own again.
+                    const differs = match[1] !== JF_PAGE_BUILD;
+                    turnedOff = differs && /"enabled"\s*:\s*false/i.test(text.split('\n', 2)[1] || '');
+                    setNoRestore(pluginName, turnedOff);
+                }
+                if (match && match[1] !== JF_PAGE_BUILD && !outdated) {
                     outdated = true;
-                    // Turned off: the reloaded page won't have this plugin's script (see restoreAfterReload).
-                    turnedOff = /"enabled"\s*:\s*false/i.test(text.split('\n', 2)[1] || '');
                     log('a newer version is on the server; the page reloads at the next good moment');
                     addToNotice(pluginName);
+                } else if (outdated && turnedOff !== wasOff) {
+                    showUpdateToast(); // its wording depends on it
                 }
             } catch (err) {
                 // offline, or the server is restarting: try again later
@@ -457,6 +479,9 @@ const JF_WEB = (function () {
                     + (ids.length > 1 ? `, in its queue of ${ids.length}` : ''));
                 try {
                     await within(pm.stop(player), 2000);
+                    // The web client sends its stop report to the server after the player is down, without
+                    // waiting for it; a reload straight away could cut that request off.
+                    await new Promise((resolve) => setTimeout(resolve, 1000));
                 } catch (err) {
                     // reload anyway; the server ends the old playback on its own
                 }
@@ -469,6 +494,10 @@ const JF_WEB = (function () {
             }
         } catch (err) {
             log('could not remember the video before reloading', err);
+            if (video && !force) {
+                reloads.reloading = false; // reloading now would lose it
+                return;
+            }
         }
         try {
             // Reload onto the home screen: the player's own address doesn't survive a reload.
@@ -539,9 +568,9 @@ const JF_WEB = (function () {
                 document.addEventListener('playing', onPlaying, true);
                 const look = () => {
                     const video = playingVideo();
-                    if (started || !inPlayer() || userActedSince(restartedAt)) {
+                    if (started || userActedSince(restartedAt)) {
                         document.removeEventListener('playing', onPlaying, true);
-                    } else if (video && video.paused && (video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA
+                    } else if (inPlayer() && video && video.paused && (video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA
                         || (video.readyState >= HTMLMediaElement.HAVE_METADATA && video.networkState !== HTMLMediaElement.NETWORK_LOADING))) {
                         // Loaded (or done loading what it will without playing), yet not playing: the browser
                         // refused to start it.
@@ -581,6 +610,11 @@ const JF_WEB = (function () {
         return /^#\/video/.test(location.hash) || !!document.querySelector('#videoOsdPage:not(.hide)');
     }
 
+    /** Notes that a plugin's copy won't reload the player by itself (it was turned off), for the notice's wording. */
+    function setNoRestore(pluginName, on) {
+        shared.noRestore = shared.noRestore.filter((n) => n !== pluginName).concat(on ? [pluginName] : []);
+    }
+
     function addToNotice(pluginName) {
         if (!shared.updated.includes(pluginName)) {
             shared.updated.push(pluginName);
@@ -605,7 +639,9 @@ const JF_WEB = (function () {
         toast({
             key: UPDATE_TOAST,
             text: `${list} ${names.length > 1 ? 'have' : 'has'} a new version or settings. `
-                + (player ? 'The page reloads at a good moment, such as the next video, or reload now.' : 'Reload to use the new version.'),
+                + (player && !shared.noRestore.length
+                    ? 'The page reloads at a good moment, such as the next video, or reload now.'
+                    : 'Reload to use the new version.'),
             actionLabel: 'Reload',
             action: () => {
                 const video = playingVideo();
