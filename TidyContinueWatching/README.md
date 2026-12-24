@@ -71,7 +71,8 @@ uninstall the plugin and the row is back to normal.
 **After an update:** an open page picks up the new version by itself, without reloading and without
 interrupting what's playing. The script looks for one when the page comes back on screen, and every 10
 minutes while it's on screen, and swaps it in once nothing is going on (no check or Undo/Back
-message up).
+message up). A new version says so for a few
+seconds (*"… updated to 1.6.0.0"*); the browser console logs each step.
 
 ## Install
 

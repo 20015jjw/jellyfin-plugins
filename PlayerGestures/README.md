@@ -77,7 +77,8 @@ tap, swipe or hold, and whether the browser cancelled it. It stays on in that br
 interrupting what's playing. The script looks for one when the page comes back on screen, and every 10
 minutes while it's on screen, and swaps it in once nothing is going on (no gesture under way). Changing the
 plugin's settings, or turning it off, reaches open pages the same way. A page opened while the plugin was off
-needs one reload after turning it on.
+needs one reload after turning it on. A new version says so for a few
+seconds (*"… updated to 1.6.0.0"*); the browser console logs each step.
 
 ## Install
 

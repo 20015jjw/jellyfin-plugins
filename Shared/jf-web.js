@@ -36,21 +36,31 @@ const JF_WEB = (function () {
      * - state: an object handed on to the next copy
      *
      * @param {string} name The plugin's name.
+     * @param {string} version Its version.
      * @param {(life: any) => void} main The script.
      */
-    function start(name, main) {
+    function start(name, version, main) {
         const all = window.__jfPluginScripts || (window.__jfPluginScripts = {});
         // running: the copy that's running. wanted: the build the server had at the last look. failed: a build
         // that couldn't start.
         const plugin = all[name] || (all[name] = { running: null, wanted: JF_PAGE_BUILD, failed: null });
         const log = (...args) => console.info(`[${name}]`, ...args);
 
+        let waiting = false;
         const begin = () => {
             const old = plugin.running;
-            if ((old && old.build === JF_PAGE_BUILD) || plugin.wanted !== JF_PAGE_BUILD) {
-                return; // already running (the tag is in the page twice), or out of date itself by now
+            if (old && old.build === JF_PAGE_BUILD) {
+                return; // already running (the tag is in the page twice)
+            }
+            if (plugin.wanted !== JF_PAGE_BUILD) {
+                log(`${version} (build ${JF_PAGE_BUILD}) not started: the server has another build by now`);
+                return;
             }
             if (old && old.isBusy()) {
+                if (!waiting) {
+                    waiting = true;
+                    log(`${version} (build ${JF_PAGE_BUILD}) is loaded; waiting for the running copy to finish what it's doing`);
+                }
                 setTimeout(begin, 500);
                 return;
             }
@@ -59,11 +69,14 @@ const JF_WEB = (function () {
             }
             try {
                 run((old && old.state) || {});
-                if (old) {
-                    log('updated in place');
+                if (old && old.version !== version) {
+                    log(`updated in place: ${old.version} to ${version}`);
+                    toast({ key: 'updated-' + name, text: `${name} updated to ${version}`, durationMs: 4000 });
+                } else if (old) {
+                    log(`updated in place: new settings (${version}, build ${JF_PAGE_BUILD})`);
                 }
             } catch (err) {
-                log('could not start', err);
+                log(`${version} could not start` + (old ? `; going back to ${old.version}` : ''), err);
                 plugin.failed = JF_PAGE_BUILD;
                 plugin.running.stop();
                 if (old) {
@@ -95,6 +108,7 @@ const JF_WEB = (function () {
             };
             plugin.running = {
                 build: JF_PAGE_BUILD,
+                version,
                 state,
                 run,
                 isBusy: () => busyChecks.some((fn) => fn()),
@@ -108,13 +122,13 @@ const JF_WEB = (function () {
                     });
                 },
             };
-            lookForUpdates(plugin, life);
+            lookForUpdates(plugin, life, log);
             main(life);
         };
         begin();
     }
 
-    function lookForUpdates(plugin, life) {
+    function lookForUpdates(plugin, life, log) {
         if (!ownSrc) {
             return;
         }
@@ -138,17 +152,22 @@ const JF_WEB = (function () {
                     plugin.wanted = found[1];
                 }
                 if (found && found[1] !== JF_PAGE_BUILD && found[1] !== plugin.failed) {
+                    log(`the server has another build (${found[1]}, this is ${JF_PAGE_BUILD}); loading it`);
                     const url = new URL(ownSrc);
                     url.searchParams.set('build', found[1]);
                     const script = document.createElement('script');
                     script.src = url.href;
                     // From here on it's up to the new copy; if it didn't load, a later look tries again.
                     script.onload = () => script.remove();
-                    script.onerror = () => script.remove();
+                    script.onerror = () => {
+                        log('could not load it; this copy keeps running, and looks again later');
+                        script.remove();
+                    };
                     document.head.appendChild(script);
                 }
             } catch (err) {
-                // offline, or the server is restarting: look again later
+                // Offline, or the server is restarting.
+                log('could not look for an update; will try again', String(err));
             } finally {
                 clearTimeout(timer);
                 loading = false;
@@ -226,8 +245,9 @@ const JF_WEB = (function () {
      * @param {object} t What to show.
      * @param {string} t.key Replaces the toast with the same key, if one is showing.
      * @param {string} t.text The message.
-     * @param {string} t.actionLabel Its button, such as "Undo".
-     * @param {() => void} t.action What the button does; the toast closes first.
+     * @param {string} [t.actionLabel] Its button, such as "Undo". Without one it only says something: it has no
+     *     buttons at all, and clicks and touches go through it.
+     * @param {() => void} [t.action] What the button does; the toast closes first.
      * @param {number} t.durationMs How long it stays.
      */
     function toast(t) {
@@ -246,6 +266,7 @@ const JF_WEB = (function () {
   font: 500 15px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   opacity: 0; transform: translateY(-12px); transition: opacity .25s, transform .25s; pointer-events: none; }
 .jfp-toast.jfp-show { opacity: 1; transform: none; pointer-events: auto; }
+.jfp-toast.jfp-notice { padding-right: 1.1em; pointer-events: none; }
 .jfp-toast button { flex: none; border: 0; border-radius: 9px; padding: .45em .95em; cursor: pointer;
   font: 600 14px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
 .jfp-toast .jfp-action { background: #00a4dc; color: #fff; }
@@ -268,24 +289,31 @@ const JF_WEB = (function () {
         el.className = 'jfp-toast';
         el.dataset.key = t.key;
         el.setAttribute('role', 'status');
-        el.innerHTML = '<span class="jfp-text"></span><button type="button" class="jfp-action"></button>'
-            + '<button type="button" class="jfp-close" aria-label="Close">✕</button>';
+        el.innerHTML = '<span class="jfp-text"></span>';
         el.querySelector('.jfp-text').textContent = t.text;
         const close = () => {
             el.classList.remove('jfp-show');
             setTimeout(() => el.remove(), 300);
         };
-        const button = el.querySelector('.jfp-action');
-        button.textContent = t.actionLabel;
-        button.addEventListener('click', (e) => {
-            e.stopPropagation();
-            close();
-            t.action();
-        }, { once: true });
-        el.querySelector('.jfp-close').addEventListener('click', (e) => {
-            e.stopPropagation();
-            close();
-        });
+        const addButton = (className, label, onClick) => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = className;
+            button.textContent = label;
+            button.addEventListener('click', (e) => {
+                e.stopPropagation();
+                close();
+                onClick();
+            }, { once: true });
+            el.append(button);
+            return button;
+        };
+        if (t.actionLabel) {
+            addButton('jfp-action', t.actionLabel, t.action);
+            addButton('jfp-close', '✕', () => {}).setAttribute('aria-label', 'Close');
+        } else {
+            el.classList.add('jfp-notice');
+        }
         stack.appendChild(el);
         void el.offsetWidth; // it starts hidden, so it slides in
         el.classList.add('jfp-show');

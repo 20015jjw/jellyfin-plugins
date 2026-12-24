@@ -18,7 +18,7 @@
 // - The autoplay row in the player's settings menu edits the user's "Play next episode automatically"
 //   (user.Configuration.EnableNextEpisodeAutoPlay) on the cached user object the player reads it from.
 // If anything here throws, the touch is handed back to Jellyfin as if this script weren't loaded.
-JF_WEB.start('Player Gestures', function (life) {
+JF_WEB.start('Player Gestures', PLAYER_GESTURES_CONFIG.version, function (life) {
     'use strict';
 
     // Started through Shared/jf-web.js, which can swap in a newer version while the page is open: what this

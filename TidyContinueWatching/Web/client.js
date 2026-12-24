@@ -13,7 +13,7 @@
 // Moves go through Jellyfin's own playback manager when the script can find it in the page (it isn't
 // public, so it's looked up by what its code contains and checked against the live player). Without it,
 // seeks go through the position slider and episode switches through a play command from the server.
-JF_WEB.start('Tidy Continue Watching', function (life) {
+JF_WEB.start('Tidy Continue Watching', TIDY_CONTINUE_WATCHING_CONFIG.version, function (life) {
     'use strict';
 
     // Started through Shared/jf-web.js, which can swap in a newer version while the page is open: what this
