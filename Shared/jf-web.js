@@ -22,6 +22,13 @@ const JF_WEB = (function () {
     // it reload under an older copy's Undo), so they live apart, in a shape that is never to change.
     const reloads = window.__jfPluginsReloads || (window.__jfPluginsReloads = { holds: [], reloading: false });
 
+    // When you last tapped, clicked or pressed a key: a video that starts right after is your doing.
+    let lastUserInput = 0;
+    ['pointerdown', 'keydown'].forEach((type) => document.addEventListener(type, () => {
+        lastUserInput = Date.now();
+    }, true));
+    const userJustActed = () => Date.now() - lastUserInput < 1500;
+
     /**
      * Makes a lookup for jellyfin-web's playback manager. It isn't public: it's found among the page's
      * webpack modules by what its code contains, and only used if it has the player that's playing right
@@ -150,6 +157,19 @@ const JF_WEB = (function () {
 
     const held = () => reloads.holds.some((h) => h.until > Date.now());
 
+    /**
+     * Whether the video that just started is a paused one coming back after an update reload, rather than one
+     * you started: then a plugin shouldn't treat it as a fresh start (and, say, move on to another episode).
+     * Says so once.
+     *
+     * @returns {boolean} Whether it is.
+     */
+    function quietStart() {
+        const quiet = (reloads.restoredPausedUntil || 0) > Date.now() && !userJustActed();
+        reloads.restoredPausedUntil = 0;
+        return quiet;
+    }
+
     /** Waits until nothing holds reloads off, up to maxMs; says whether that happened. */
     async function whenNotHeld(maxMs) {
         const until = Date.now() + maxMs;
@@ -232,7 +252,7 @@ const JF_WEB = (function () {
                 return;
             }
             const video = playingVideo();
-            const pm = playbackManager();
+            const pm = playbackManager() || findPlaybackManager('jf-update', true, () => {}, true);
             if (document.visibilityState === 'visible' && inPlayer() && video && video.paused && !held()
                 && pm && pm.getCurrentPlayer()) {
                 reloadPage(log, { paused: true, pm });
@@ -270,7 +290,8 @@ const JF_WEB = (function () {
                 if (itemId) {
                     lastItem = itemId;
                 }
-                if (itemId === null || before === null || itemId === before || !outdated) {
+                // The first video since the page loaded counts too: the update may have been found while you browsed.
+                if (itemId === null || itemId === before || !outdated) {
                     check(false);
                     return;
                 }
@@ -278,9 +299,15 @@ const JF_WEB = (function () {
                 // another episode, and then holds reloads off while its Back is up). Their own listeners for this
                 // event may not have run yet, so give them a moment to put their holds in place.
                 await new Promise((resolve) => setTimeout(resolve, 300));
-                if (await whenNotHeld(5000) && lastItem === itemId && inPlayer() && currentItem() === itemId) {
+                // Not in a tab you're not looking at (sound playing in the background): a reloaded page there
+                // usually may not start sound again. Coming back to the tab is the next chance.
+                if (await whenNotHeld(5000) && lastItem === itemId && inPlayer() && currentItem() === itemId
+                    && document.visibilityState === 'visible') {
                     const video = playingVideo();
-                    reloadPage(log, { paused: video ? video.paused : false, pm: playbackManager() });
+                    const pm = playbackManager() || findPlaybackManager('jf-update', true, () => {}, true);
+                    if (pm) {
+                        reloadPage(log, { paused: video ? video.paused : false, pm });
+                    }
                 }
             })();
         }, true);
@@ -335,8 +362,9 @@ const JF_WEB = (function () {
      *
      * @param {(...args: any[]) => void} log Where to log.
      * @param {{ paused: boolean, pm: any } | null} video The video in the player, if any.
+     * @param {boolean} [force] You asked for it (the Reload button): don't let holds stop it.
      */
-    async function reloadPage(log, video) {
+    async function reloadPage(log, video, force) {
         if (reloads.reloading) {
             return; // another plugin's copy is already on it
         }
@@ -382,7 +410,7 @@ const JF_WEB = (function () {
                     subtitleStreamIndex: ps.SubtitleStreamIndex,
                     paused: video.paused,
                 }));
-                if (held()) {
+                if (held() && !force) {
                     // Something started holding reloads off while the queue was read: not now after all.
                     sessionStorage.removeItem(RESTORE_KEY);
                     reloads.reloading = false;
@@ -446,9 +474,14 @@ const JF_WEB = (function () {
                 const pauseOnce = (e) => {
                     if (e.target instanceof HTMLVideoElement) {
                         document.removeEventListener('playing', pauseOnce, true);
-                        e.target.pause();
+                        if (!userJustActed()) {
+                            e.target.pause(); // not when it's your own tap on play that started it
+                        }
                     }
                 };
+                // Until it has started once, it's still the paused video coming back, not a fresh start (see
+                // quietStart).
+                reloads.restoredPausedUntil = Date.now() + 30000;
                 document.addEventListener('playing', pauseOnce, true);
                 setTimeout(() => document.removeEventListener('playing', pauseOnce, true), 30000);
             }
@@ -510,13 +543,13 @@ const JF_WEB = (function () {
         const player = inPlayer();
         toast({
             key: UPDATE_TOAST,
-            text: `${list} ${names.length > 1 ? 'were' : 'was'} updated. `
+            text: `${list} ${names.length > 1 ? 'have' : 'has'} a new version or settings. `
                 + (player ? 'The page reloads when the next video starts, or reload now.' : 'Reload to use the new version.'),
             actionLabel: 'Reload',
             action: () => {
                 const video = playingVideo();
-                const pm = inPlayer() && findPlaybackManager('jf-reload', true, () => {});
-                reloadPage(() => {}, pm ? { paused: !video || video.paused, pm } : null);
+                const pm = inPlayer() && findPlaybackManager('jf-reload', true, () => {}, true);
+                reloadPage(() => {}, pm ? { paused: !video || video.paused, pm } : null, true);
             },
             durationMs: player ? IN_PLAYER_MS : 0,
             onClose: () => {
@@ -659,5 +692,5 @@ const JF_WEB = (function () {
         return shared.toasts;
     }
 
-    return { playbackManagerLookup, watchForUpdates, toast, hideToast, holdReload };
+    return { playbackManagerLookup, watchForUpdates, toast, hideToast, holdReload, quietStart };
 })();

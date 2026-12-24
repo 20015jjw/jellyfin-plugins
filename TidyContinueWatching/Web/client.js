@@ -221,8 +221,10 @@
         lastSrc = src;
         wasPaused = false;
         if (started) {
-            // A new video: give the server a moment to register what's playing.
-            checkSoon('resume', 1500);
+            // A new video: give the server a moment to register what's playing. A paused video coming back after
+            // a plugin-update reload isn't a fresh start, though: check it as a tab that's back (catch up, but
+            // don't move on to another episode and start it).
+            checkSoon(JF_WEB.quietStart() ? 'visible' : 'resume', 1500);
         } else if (resumed) {
             checkSoon('resume', 0);
         }

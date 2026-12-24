@@ -26,7 +26,8 @@
         return; // Already loaded (a second copy of the tag); one set of listeners is enough.
     }
     window.__playerGestures = config.version;
-    // Before the enabled check: turning the plugin back on is a change an open page should pick up too.
+    // Before the enabled check, so that an open page also reloads when the plugin is turned off (a page loaded
+    // while it was off has no copy of this script at all).
     JF_WEB.watchForUpdates('Player Gestures', (...args) => console.info('[Player Gestures]', ...args));
     if (!config.enabled) {
         return;
