@@ -254,7 +254,8 @@
     // with its Undo or Back, the page doesn't reload for a plugin update; closing it ends that. (Open, which
     // moved nothing, doesn't hold.)
     function showBanner(text, actionLabel, action, holdsReload = true) {
-        JF_WEB.toast({ key: 'tidy-continue-watching', text, actionLabel, action, durationMs: BANNER_MS, holdsReload });
+        const run = () => Promise.resolve().then(action).catch((err) => log('action failed', err));
+        JF_WEB.toast({ key: 'tidy-continue-watching', text, actionLabel, action: run, durationMs: BANNER_MS, holdsReload });
     }
 
     function formatTicks(ticks) {

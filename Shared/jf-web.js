@@ -18,7 +18,7 @@ const JF_WEB = (function () {
     const shared = window.__jfPluginsShared || (window.__jfPluginsShared = {});
     const defaults = {
         toasts: null, updated: [], updateDismissed: false, updateHooked: false,
-        holds: [], reloading: false, restoredPausedAt: 0, noRestore: [],
+        holds: [], reloading: false, restoredPausedAt: 0, noRestore: [], copies: [],
     };
     Object.keys(defaults).forEach((k) => {
         if (!(k in shared)) {
@@ -29,7 +29,7 @@ const JF_WEB = (function () {
 
     // When you last tapped, clicked or pressed a key: a video that starts right after is your doing.
     let lastUserInput = 0;
-    ['pointerdown', 'keydown'].forEach((type) => document.addEventListener(type, () => {
+    ['pointerdown', 'keydown', 'wheel', 'touchmove'].forEach((type) => document.addEventListener(type, () => {
         lastUserInput = Date.now();
     }, true));
     const userActedSince = (time) => lastUserInput >= time;
@@ -207,6 +207,9 @@ const JF_WEB = (function () {
         // another plugin's will be can't be known for sure (it may be going too): then no reload in the player.
         let turnedOff = false;
         const canRestore = () => !turnedOff;
+        if (!shared.copies.includes(pluginName)) {
+            shared.copies.push(pluginName);
+        }
 
         let checking = null; // a check under way, which callers in the meantime wait for
 
@@ -246,6 +249,11 @@ const JF_WEB = (function () {
                     outdated = true;
                     log('a newer version is on the server; the page reloads at the next good moment');
                     addToNotice(pluginName);
+                } else if (match && match[1] === JF_PAGE_BUILD && outdated) {
+                    // Turned off and back on, settings as they were: this page is up to date after all.
+                    outdated = false;
+                    log('the server has this page\'s version again; no reload needed');
+                    removeFromNotice(pluginName);
                 } else if (outdated && turnedOff !== wasOff) {
                     showUpdateToast(); // its wording depends on it
                 }
@@ -272,8 +280,10 @@ const JF_WEB = (function () {
             if (!inPlayer()) {
                 // A second look a moment later: you may have just tapped Play, or started typing.
                 if (nothingToLose()) {
+                    const lookedAt = Date.now();
                     await new Promise((resolve) => setTimeout(resolve, 1000));
-                    if (document.visibilityState === 'visible' && !inPlayer() && nothingToLose()) {
+                    if (document.visibilityState === 'visible' && !inPlayer() && nothingToLose()
+                        && !userActedSince(lookedAt)) {
                         reloadPage(log, null);
                     }
                 }
@@ -315,10 +325,16 @@ const JF_WEB = (function () {
             return state && state.NowPlayingItem ? state.NowPlayingItem.Id : null;
         };
         document.addEventListener('playing', (e) => {
-            if (!(e.target instanceof HTMLVideoElement) || !inPlayer()) {
+            if (!(e.target instanceof HTMLVideoElement)) {
                 return;
             }
             const src = e.target.currentSrc || e.target.src;
+            if (!inPlayer()) {
+                // Before the player page shows: note what's playing, so it isn't taken for new later.
+                lastSrc = src;
+                lastItem = currentItem() || lastItem;
+                return;
+            }
             const newStream = src !== lastSrc;
             lastSrc = src;
             if (!newStream) {
@@ -541,21 +557,48 @@ const JF_WEB = (function () {
             if (saved.paused) {
                 // It was paused: pause it again as soon as it starts (an iPad may not start it at all
                 // without a tap, which leaves it paused anyway).
+                // Only the restart's own attempt to play is paused again: it begins with a 'play' event soon
+                // after (the stream may still take a while to start). If the browser refuses it (an iPad), or
+                // the first play comes later or from you (a tap, Control Center, a remote), nothing is paused.
                 const restoredAt = Date.now();
-                const pauseOnce = (e) => {
-                    if (e.target instanceof HTMLVideoElement) {
-                        document.removeEventListener('playing', pauseOnce, true);
-                        if (!userActedSince(restoredAt)) {
-                            e.target.pause(); // not once you've tapped play yourself
-                        }
+                let ownAttempt = false;
+                const disarm = () => {
+                    document.removeEventListener('play', onPlay, true);
+                    document.removeEventListener('playing', onPlaying, true);
+                    document.removeEventListener('pause', onPause, true);
+                    if (reloads.restoredPausedAt === restoredAt) {
+                        reloads.restoredPausedAt = 0;
                     }
                 };
-                // Until it has started once (or you've tapped), it's still the paused video coming back, not a
-                // fresh start (see quietStart).
+                const onPlay = (e) => {
+                    if (!(e.target instanceof HTMLVideoElement)) {
+                        return;
+                    }
+                    document.removeEventListener('play', onPlay, true);
+                    ownAttempt = Date.now() - restoredAt < 20000 && !userActedSince(restoredAt);
+                    if (!ownAttempt) {
+                        disarm();
+                    }
+                };
+                const onPlaying = (e) => {
+                    if (e.target instanceof HTMLVideoElement) {
+                        if (ownAttempt && !userActedSince(restoredAt)) {
+                            e.target.pause();
+                        }
+                        setTimeout(disarm, 0); // after the other plugins' listeners have asked quietStart
+                    }
+                };
+                const onPause = (e) => {
+                    if (e.target instanceof HTMLVideoElement && ownAttempt) {
+                        disarm(); // refused before it started
+                    }
+                };
+                // Until then, it's still the paused video coming back, not a fresh start (see quietStart).
                 reloads.restoredPausedAt = restoredAt;
-                document.addEventListener('playing', pauseOnce, true);
-                // Until it first plays (however slowly the stream starts), with a backstop.
-                setTimeout(() => document.removeEventListener('playing', pauseOnce, true), 3 * 60 * 1000);
+                document.addEventListener('play', onPlay, true);
+                document.addEventListener('playing', onPlaying, true);
+                document.addEventListener('pause', onPause, true);
+                setTimeout(disarm, 3 * 60 * 1000);
             }
             if (!saved.paused) {
                 // A browser may refuse to start sound without a tap (iPad Safari does, after a reload): then
@@ -611,8 +654,22 @@ const JF_WEB = (function () {
     }
 
     /** Notes that a plugin's copy won't reload the player by itself (it was turned off), for the notice's wording. */
+    /** Whether some plugin's copy on this page is still on, and so will start the video again after a reload. */
+    function anyCopyRestores() {
+        return shared.copies.some((n) => !shared.noRestore.includes(n));
+    }
+
     function setNoRestore(pluginName, on) {
         shared.noRestore = shared.noRestore.filter((n) => n !== pluginName).concat(on ? [pluginName] : []);
+    }
+
+    function removeFromNotice(pluginName) {
+        shared.updated = shared.updated.filter((n) => n !== pluginName);
+        if (shared.updated.length) {
+            showUpdateToast();
+        } else {
+            hideToast(UPDATE_TOAST);
+        }
     }
 
     function addToNotice(pluginName) {
@@ -639,13 +696,14 @@ const JF_WEB = (function () {
         toast({
             key: UPDATE_TOAST,
             text: `${list} ${names.length > 1 ? 'have' : 'has'} a new version or settings. `
-                + (player && !shared.noRestore.length
+                + (player && anyCopyRestores()
                     ? 'The page reloads at a good moment, such as the next video, or reload now.'
                     : 'Reload to use the new version.'),
             actionLabel: 'Reload',
             action: () => {
                 const video = playingVideo();
-                const pm = inPlayer() && findPlaybackManager('jf-reload', true, () => {}, true);
+                // Remember and stop the video only if something will start it again on the reloaded page.
+                const pm = inPlayer() && anyCopyRestores() && findPlaybackManager('jf-reload', true, () => {}, true);
                 reloadPage(() => {}, pm ? { paused: !video || video.paused, pm } : null, true);
             },
             durationMs: player ? IN_PLAYER_MS : 0,
