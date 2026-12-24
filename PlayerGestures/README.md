@@ -88,7 +88,7 @@ reloads itself at a moment that costs nothing:
   Dashboard, where you may be changing those very settings.
 
 Fullscreen doesn't survive a reload: browsers only enter it on a tap or click. While a video plays, a
-notice says the page will reload at the next episode, with a **Reload** button to do it now. The plugins' messages
+notice says the page will reload when the next video starts, with a **Reload** button to do it now. The plugins' messages
 share one stack at the top of the page, so they never cover each other; while a Tidy Continue Watching
 message with Undo or Back is up, the page doesn't reload.
 

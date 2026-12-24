@@ -191,8 +191,11 @@
     }
 
     function checkSoon(trigger, delay) {
+        // A plugin-update reload mustn't cut this check short (it would stop the player at its old spot):
+        // hold it off until the check is done. A move then holds it for as long as its banner is up.
+        const release = JF_WEB.holdReload(delay + 15000);
         setTimeout(() => {
-            check(trigger).catch((err) => log('check failed', err));
+            check(trigger).catch((err) => log('check failed', err)).finally(release);
         }, delay);
     }
 

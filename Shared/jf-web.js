@@ -18,7 +18,7 @@ const JF_WEB = (function () {
     const shared = window.__jfPlugins && window.__jfPlugins.v === SHARED_VERSION
         ? window.__jfPlugins
         : (window.__jfPlugins = {
-            v: SHARED_VERSION, toasts: null, holdUntil: 0, reloading: false, updated: [], updateDismissed: false, updateHooked: false,
+            v: SHARED_VERSION, toasts: null, holds: [], reloading: false, updated: [], updateDismissed: false, updateHooked: false,
         });
 
     /**
@@ -107,16 +107,34 @@ const JF_WEB = (function () {
     const RESTORE_WITHIN_MS = 2 * 60 * 1000;
 
     /**
-     * Keeps the page from reloading for an update for a while: a plugin calls this when it has just moved the
-     * player and shows a toast about it (with Undo or Back), which a reload would wipe out.
+     * Keeps the page from reloading for an update for a while: a plugin calls this while it checks something
+     * a reload would cut short, and when it has just moved the player and shows a toast about it (with Undo
+     * or Back), which a reload would wipe out.
      *
-     * @param {number} ms For how long.
+     * @param {number} ms For how long, at most.
+     * @returns {() => void} Ends this hold early (when the check is done).
      */
     function holdReload(ms) {
-        shared.holdUntil = Math.max(shared.holdUntil, Date.now() + ms);
+        const hold = { until: Date.now() + ms };
+        shared.holds = shared.holds.filter((h) => h.until > Date.now()).concat(hold);
+        return () => {
+            hold.until = 0;
+        };
     }
 
-    const held = () => shared.holdUntil > Date.now();
+    const held = () => shared.holds.some((h) => h.until > Date.now());
+
+    /** Waits until nothing holds reloads off, up to maxMs; says whether that happened. */
+    async function whenNotHeld(maxMs) {
+        const until = Date.now() + maxMs;
+        while (held()) {
+            if (Date.now() > until) {
+                return false;
+            }
+            await new Promise((resolve) => setTimeout(resolve, 200));
+        }
+        return true;
+    }
 
     let outdated = false; // shared by this copy's checks; each plugin's copy has its own
 
@@ -156,9 +174,15 @@ const JF_WEB = (function () {
             return outdated;
         }
 
-        // Found once a video plays, and then kept (it's how a new video is told from a new stream of the same
-        // one, and how the video is remembered across the reload).
-        const playbackManager = playbackManagerLookup('jf-update', () => {});
+        // Looked for until found while a video plays, and then kept (it's how a new video is told from a new
+        // stream of the same one, and how the video is remembered across the reload).
+        let manager = null;
+        const playbackManager = () => {
+            if (!manager) {
+                manager = findPlaybackManager('jf-update', true, () => {});
+            }
+            return manager && manager.getCurrentPlayer() ? manager : null;
+        };
 
         document.addEventListener('visibilitychange', async () => {
             if (document.visibilityState !== 'visible' || !(await check(false))) {
@@ -170,9 +194,13 @@ const JF_WEB = (function () {
                 }
                 return;
             }
-            // Give the other plugins' own checks for a tab that's back a moment first (Tidy Continue Watching
-            // moves a paused player to where another device got to, and then holds reloads off).
-            await new Promise((resolve) => setTimeout(resolve, 2500));
+            // The other plugins' own checks for a tab that's back go first: they hold reloads off while they run
+            // (Tidy Continue Watching moving a paused player to where another device got to), and for a while
+            // after moving it. If they're still holding after that, the reload waits for the next episode.
+            await new Promise((resolve) => setTimeout(resolve, 500));
+            if (!(await whenNotHeld(5000))) {
+                return;
+            }
             const video = playingVideo();
             const pm = playbackManager();
             if (document.visibilityState === 'visible' && inPlayer() && video && video.paused && !held()
@@ -195,11 +223,17 @@ const JF_WEB = (function () {
             if (itemId) {
                 lastItem = itemId;
             }
-            if (started && outdated && !held()) {
-                reloadPage(log, { paused: false, pm });
-            } else {
+            if (!started || !outdated) {
                 check(false);
+                return;
             }
+            // The other plugins' checks for a new video go first (Tidy Continue Watching may move on to another
+            // episode, and then holds reloads off while its Back is up).
+            setTimeout(async () => {
+                if (await whenNotHeld(5000) && lastItem === itemId && inPlayer()) {
+                    reloadPage(log, { paused: playingVideo() ? playingVideo().paused : false, pm });
+                }
+            }, 0);
         }, true);
         document.addEventListener('pause', (e) => {
             if (e.target instanceof HTMLVideoElement && inPlayer()) {
@@ -278,8 +312,9 @@ const JF_WEB = (function () {
                         index = playlist.findIndex((i) => i.Id === item.Id);
                     }
                     if (playlist.length > 1 && index >= 0) {
-                        const from = Math.max(0, index - 50);
-                        ids = playlist.slice(from, from + 500).map((i) => i.Id);
+                        // Not the whole of a long queue: the ids go in the address of the request that fetches them.
+                        const from = Math.max(0, index - 10);
+                        ids = playlist.slice(from, index + 51).map((i) => i.Id);
                         startIndex = index - from;
                     }
                 } catch (err) {
@@ -309,9 +344,13 @@ const JF_WEB = (function () {
         } catch (err) {
             log('could not remember the video before reloading', err);
         }
-        // Reload onto the home screen: the player's own address doesn't survive a reload.
-        if (sessionStorage.getItem(RESTORE_KEY) || inPlayer()) {
-            history.replaceState(history.state, '', location.pathname + location.search + '#/home');
+        try {
+            // Reload onto the home screen: the player's own address doesn't survive a reload.
+            if (inPlayer() || sessionStorage.getItem(RESTORE_KEY)) {
+                history.replaceState(history.state, '', location.pathname + location.search + '#/home');
+            }
+        } catch (err) {
+            // storage or history blocked: reload where we are
         }
         location.reload();
     }
@@ -407,7 +446,7 @@ const JF_WEB = (function () {
         toast({
             key: UPDATE_TOAST,
             text: `${list} ${names.length > 1 ? 'were' : 'was'} updated. `
-                + (player ? 'The page reloads at the next episode, or reload now.' : 'Reload to use the new version.'),
+                + (player ? 'The page reloads when the next video starts, or reload now.' : 'Reload to use the new version.'),
             actionLabel: 'Reload',
             action: () => {
                 const video = playingVideo();
