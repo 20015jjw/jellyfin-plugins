@@ -163,7 +163,6 @@
             }
         } else if (action === 'next' && pick(result, 'ItemId')) {
             busyUntil = Date.now() + 15000;
-            JF_WEB.holdReload(BANNER_MS + 15000);
             const nextId = pick(result, 'ItemId');
             const nextName = pick(result, 'ItemName');
             const finished = pick(result, 'FinishedName');
@@ -172,8 +171,9 @@
                 showBanner(`Moved on to ${nextName}${at}: you finished ${finished}${from ? ' on ' + from : ''}.`, 'Back', () => {
                     keepPlaying.add(now.itemId);
                     busyUntil = Date.now() + 15000;
+                    // Held for the whole switch: starting it returns before the episode actually plays.
                     JF_WEB.holdReload(15000);
-                    playItem(now.itemId, now.ticks, now.serverId);
+                    return playItem(now.itemId, now.ticks, now.serverId);
                 });
             } else {
                 // Not connected and no playback manager: offer the episode's page instead.
@@ -249,10 +249,9 @@
     // ---- the banner ---------------------------------------------------------------------------------------
 
     // A toast in the plugins' shared stack (Shared/jf-web.js). A new one replaces the last. While it's up,
-    // with its Undo or Back, the page doesn't reload for a plugin update.
+    // with its Undo or Back, the page doesn't reload for a plugin update; closing it ends that.
     function showBanner(text, actionLabel, action) {
-        JF_WEB.holdReload(BANNER_MS + 2000);
-        JF_WEB.toast({ key: 'tidy-continue-watching', text, actionLabel, action, durationMs: BANNER_MS });
+        JF_WEB.toast({ key: 'tidy-continue-watching', text, actionLabel, action, durationMs: BANNER_MS, holdsReload: true });
     }
 
     function formatTicks(ticks) {

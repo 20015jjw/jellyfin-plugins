@@ -17,9 +17,10 @@ const JF_WEB = (function () {
     const SHARED_VERSION = 1;
     const shared = window.__jfPlugins && window.__jfPlugins.v === SHARED_VERSION
         ? window.__jfPlugins
-        : (window.__jfPlugins = {
-            v: SHARED_VERSION, toasts: null, holds: [], reloading: false, updated: [], updateDismissed: false, updateHooked: false,
-        });
+        : (window.__jfPlugins = { v: SHARED_VERSION, toasts: null, updated: [], updateDismissed: false, updateHooked: false });
+    // Reload holds and the reload guard must work across versions too (a hold a newer copy can't see would let
+    // it reload under an older copy's Undo), so they live apart, in a shape that is never to change.
+    const reloads = window.__jfPluginsReloads || (window.__jfPluginsReloads = { holds: [], reloading: false });
 
     /**
      * Makes a lookup for jellyfin-web's playback manager. It isn't public: it's found among the page's
@@ -57,6 +58,36 @@ const JF_WEB = (function () {
      * @returns {any} The playback manager, or null.
      */
     function findPlaybackManager(tag, playing, log) {
+        const modules = playbackManagerModules(tag, log);
+        for (const id of (modules && modules.ids) || []) {
+            try {
+                // webpack keeps one instance of each module, so this is the page's own one.
+                const found = Object.values(modules.req(id) || {}).find((v) => v && typeof v.play === 'function'
+                    && typeof v.seek === 'function' && typeof v.getPlayerState === 'function'
+                    && typeof v.getCurrentPlayer === 'function');
+                if (found && (!playing || found.getCurrentPlayer())) {
+                    return found;
+                }
+            } catch (err) {
+                log('could not look for the playback manager', err);
+            }
+        }
+        return null;
+    }
+
+    let pmModules = null; // { req, ids } once found
+    let lastScan = 0;
+
+    /**
+     * The webpack modules that could hold the playback manager. Finding them means reading the source of every
+     * module in the page, so it's done once when it works, and at most every 5 seconds while it doesn't (the
+     * module may be in a part of the web client that hasn't loaded yet).
+     */
+    function playbackManagerModules(tag, log) {
+        if (pmModules || Date.now() - lastScan < 5000) {
+            return pmModules;
+        }
+        lastScan = Date.now();
         try {
             const chunk = Object.keys(window).filter((k) => k.startsWith('webpackChunk')).map((k) => window[k])
                 .find((c) => c && typeof c.push === 'function');
@@ -66,23 +97,17 @@ const JF_WEB = (function () {
                     req = r;
                 }]);
             }
-            for (const id of Object.keys((req && req.m) || {})) {
+            const ids = Object.keys((req && req.m) || {}).filter((id) => {
                 const src = String(req.m[id]);
-                if (!src.includes('seekPercent') || !src.includes('getCurrentPlayer') || !src.includes('toggleFullscreen')) {
-                    continue;
-                }
-                // webpack keeps one instance of each module, so this is the page's own one.
-                const found = Object.values(req(id) || {}).find((v) => v && typeof v.play === 'function'
-                    && typeof v.seek === 'function' && typeof v.getPlayerState === 'function'
-                    && typeof v.getCurrentPlayer === 'function');
-                if (found && (!playing || found.getCurrentPlayer())) {
-                    return found;
-                }
+                return src.includes('seekPercent') && src.includes('getCurrentPlayer') && src.includes('toggleFullscreen');
+            });
+            if (ids.length) {
+                pmModules = { req, ids };
             }
         } catch (err) {
             log('could not look for the playback manager', err);
         }
-        return null;
+        return pmModules;
     }
 
     // ---- reloading after an update ----------------------------------------------------------------------
@@ -116,13 +141,13 @@ const JF_WEB = (function () {
      */
     function holdReload(ms) {
         const hold = { until: Date.now() + ms };
-        shared.holds = shared.holds.filter((h) => h.until > Date.now()).concat(hold);
+        reloads.holds = reloads.holds.filter((h) => h.until > Date.now()).concat(hold);
         return () => {
             hold.until = 0;
         };
     }
 
-    const held = () => shared.holds.some((h) => h.until > Date.now());
+    const held = () => reloads.holds.some((h) => h.until > Date.now());
 
     /** Waits until nothing holds reloads off, up to maxMs; says whether that happened. */
     async function whenNotHeld(maxMs) {
@@ -189,8 +214,12 @@ const JF_WEB = (function () {
                 return;
             }
             if (!inPlayer()) {
+                // A second look a moment later: you may have just tapped Play, or started typing.
                 if (nothingToLose()) {
-                    reloadPage(log, null);
+                    await new Promise((resolve) => setTimeout(resolve, 1000));
+                    if (document.visibilityState === 'visible' && !inPlayer() && nothingToLose()) {
+                        reloadPage(log, null);
+                    }
                 }
                 return;
             }
@@ -209,31 +238,48 @@ const JF_WEB = (function () {
             }
         });
 
-        // A new video in the player: the next episode, or something else you picked. Told apart by the item,
-        // not the stream address, which also changes with another audio track, quality or subtitle burn-in.
+        // A new video in the player: the next episode, or something else you picked. A new stream address is
+        // the first sign, but it also changes with another audio track, quality or subtitle burn-in, so it's
+        // the item that tells: the playback manager's, which may only change a moment after the stream starts.
         let lastItem = null;
+        let lastSrc = null;
+        const currentItem = () => {
+            const pm = playbackManager();
+            const state = pm && pm.getPlayerState(pm.getCurrentPlayer());
+            return state && state.NowPlayingItem ? state.NowPlayingItem.Id : null;
+        };
         document.addEventListener('playing', (e) => {
             if (!(e.target instanceof HTMLVideoElement) || !inPlayer()) {
                 return;
             }
-            const pm = playbackManager();
-            const state = pm && pm.getPlayerState(pm.getCurrentPlayer());
-            const itemId = state && state.NowPlayingItem ? state.NowPlayingItem.Id : null;
-            const started = itemId !== null && lastItem !== null && itemId !== lastItem;
-            if (itemId) {
-                lastItem = itemId;
-            }
-            if (!started || !outdated) {
+            const src = e.target.currentSrc || e.target.src;
+            const newStream = src !== lastSrc;
+            lastSrc = src;
+            if (!newStream) {
                 check(false);
                 return;
             }
-            // The other plugins' checks for a new video go first (Tidy Continue Watching may move on to another
-            // episode, and then holds reloads off while its Back is up).
-            setTimeout(async () => {
-                if (await whenNotHeld(5000) && lastItem === itemId && inPlayer()) {
-                    reloadPage(log, { paused: playingVideo() ? playingVideo().paused : false, pm });
+            const before = lastItem;
+            (async () => {
+                let itemId = currentItem();
+                for (let i = 0; i < 8 && (itemId === null || itemId === before); i++) {
+                    await new Promise((resolve) => setTimeout(resolve, 250));
+                    itemId = currentItem();
                 }
-            }, 0);
+                if (itemId) {
+                    lastItem = itemId;
+                }
+                if (itemId === null || before === null || itemId === before || !outdated) {
+                    check(false);
+                    return;
+                }
+                // The other plugins' checks for a new video go first (Tidy Continue Watching may move on to
+                // another episode, and then holds reloads off while its Back is up).
+                if (await whenNotHeld(5000) && lastItem === itemId && inPlayer() && currentItem() === itemId) {
+                    const video = playingVideo();
+                    reloadPage(log, { paused: video ? video.paused : false, pm: playbackManager() });
+                }
+            })();
         }, true);
         document.addEventListener('pause', (e) => {
             if (e.target instanceof HTMLVideoElement && inPlayer()) {
@@ -265,7 +311,8 @@ const JF_WEB = (function () {
         if (location.hash && !/^#\/(home|details|tv|movies|music|list|livetv|homevideos|favorites)(\.html)?([?&]|$)/i.test(location.hash)) {
             return false;
         }
-        if ([...document.querySelectorAll('audio, video')].some((m) => !m.paused)
+        if ([...document.querySelectorAll('audio, video')].some((m) => !m.paused
+            || (m.currentSrc && m.networkState === HTMLMediaElement.NETWORK_LOADING))
             || document.querySelector('.nowPlayingBar:not(.nowPlayingBar-hidden)')) {
             return false;
         }
@@ -287,10 +334,10 @@ const JF_WEB = (function () {
      * @param {{ paused: boolean, pm: any } | null} video The video in the player, if any.
      */
     async function reloadPage(log, video) {
-        if (shared.reloading) {
+        if (reloads.reloading) {
             return; // another plugin's copy is already on it
         }
-        shared.reloading = true;
+        reloads.reloading = true;
         try {
             const pm = video && video.pm;
             const player = pm && pm.getCurrentPlayer();
@@ -298,8 +345,9 @@ const JF_WEB = (function () {
             const item = state && state.NowPlayingItem;
             if (item && item.Id) {
                 const ps = state.PlayState || {};
-                // A single episode is enough: given one, the web client queues the rest of the show itself.
-                // Anything else (a playlist, shuffle, a queue you built) has to be given back whole.
+                // For a run of one show's episodes, the episode is enough: given one, the web client queues the
+                // next 100 from it itself. Anything else (a playlist, shuffle, other items) is given back, as much
+                // of it as fits.
                 let ids = [item.Id];
                 let startIndex = 0;
                 try {
@@ -311,7 +359,11 @@ const JF_WEB = (function () {
                     if (index < 0) {
                         index = playlist.findIndex((i) => i.Id === item.Id);
                     }
-                    if (playlist.length > 1 && index >= 0) {
+                    const current = playlist[index];
+                    const shuffled = typeof pm.getQueueShuffleMode === 'function' && pm.getQueueShuffleMode(player) === 'Shuffle';
+                    const oneShow = current && current.Type === 'Episode' && current.SeriesId && !shuffled
+                        && playlist.every((i) => i.Type === 'Episode' && i.SeriesId === current.SeriesId);
+                    if (playlist.length > 1 && index >= 0 && !oneShow) {
                         // Not the whole of a long queue: the ids go in the address of the request that fetches them.
                         const from = Math.max(0, index - 10);
                         ids = playlist.slice(from, index + 51).map((i) => i.Id);
@@ -405,15 +457,23 @@ const JF_WEB = (function () {
                     }
                 }, 5000);
             }
-            pm.play({
-                ids: saved.ids,
-                startIndex: saved.startIndex || 0,
-                serverId: saved.serverId || api.serverId(),
-                startPositionTicks: Math.round(saved.ticks),
-                mediaSourceId: saved.mediaSourceId,
-                audioStreamIndex: saved.audioStreamIndex,
-                subtitleStreamIndex: saved.subtitleStreamIndex,
-            });
+            const failed = (err) => {
+                log('could not start the video again after reloading', err);
+                toast({ key: UPDATE_TOAST, text: "Reloaded for a plugin update, but the video couldn't be started again.", durationMs: 10000 });
+            };
+            try {
+                Promise.resolve(pm.play({
+                    ids: saved.ids,
+                    startIndex: saved.startIndex || 0,
+                    serverId: saved.serverId || api.serverId(),
+                    startPositionTicks: Math.round(saved.ticks),
+                    mediaSourceId: saved.mediaSourceId,
+                    audioStreamIndex: saved.audioStreamIndex,
+                    subtitleStreamIndex: saved.subtitleStreamIndex,
+                })).catch(failed);
+            } catch (err) {
+                failed(err);
+            }
         };
         setTimeout(tryStart, 300);
     }
@@ -478,6 +538,8 @@ const JF_WEB = (function () {
      * @param {() => any} [t.action] What the button does; the toast closes first.
      * @param {number} [t.durationMs] How long it stays; 0 keeps it until it's closed. Default 10 seconds.
      * @param {() => void} [t.onClose] Called when it's closed with its ✕.
+     * @param {boolean} [t.holdsReload] Keep the page from reloading for an update while it's up (it has an Undo
+     *     or Back that a reload would take away).
      * @returns {string} Its key.
      */
     function toast(t) {
@@ -521,6 +583,9 @@ const JF_WEB = (function () {
             }
             items.delete(key);
             clearTimeout(entry.timer);
+            if (entry.release) {
+                entry.release();
+            }
             entry.el.classList.remove('jfp-show');
             setTimeout(() => entry.el.remove(), 300);
         }
@@ -576,6 +641,10 @@ const JF_WEB = (function () {
             if (duration > 0) {
                 entry.timer = setTimeout(() => remove(key), duration);
             }
+            if (entry.release) {
+                entry.release();
+            }
+            entry.release = t.holdsReload ? holdReload(duration > 0 ? duration + 2000 : 24 * 3600 * 1000) : null;
             return key;
         }
 
