@@ -134,6 +134,7 @@ JF_WEB.start('Tidy Continue Watching', function (life) {
 
     let busyUntil = 0;              // right after our own move, its own start/seek isn't a resume to check
     let checks = 0;                 // checks waiting or under way
+    let lastCheckAt = 0;
 
     async function check(trigger) {
         if (Date.now() < busyUntil) {
@@ -190,6 +191,7 @@ JF_WEB.start('Tidy Continue Watching', function (life) {
 
     function checkSoon(trigger, delay) {
         checks += 1;
+        lastCheckAt = Date.now();
         setTimeout(() => {
             check(trigger).catch((err) => log('check failed', err)).finally(() => {
                 checks -= 1;
@@ -260,7 +262,8 @@ JF_WEB.start('Tidy Continue Watching', function (life) {
     }
 
     // Don't swap in a newer version in the middle of a move, or while you can still take one back.
-    life.busy(() => checks > 0 || Date.now() < busyUntil || JF_WEB.toastShowing(TOAST));
+    // (A check whose request hangs doesn't count for long.)
+    life.busy(() => (checks > 0 && Date.now() - lastCheckAt < 30000) || Date.now() < busyUntil || JF_WEB.toastShowing(TOAST));
 
     log(`${config.version} loaded`);
 });

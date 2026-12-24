@@ -17,10 +17,11 @@ const JF_WEB = (function () {
     // need a page reload, which would interrupt the video, each copy looks now and then whether the server
     // has another build, and if so adds that script to the page. The new copy waits until the running one has
     // nothing going on, stops it, and starts in its place. Until then, and if it never loads, the old one
-    // just keeps running.
+    // just keeps running; if it fails to start, the old one is started again.
 
     const LOOK_EVERY_MS = 10 * 60 * 1000;
     const LOOK_AGAIN_MS = 60 * 1000;
+    const LOOK_TIMEOUT_MS = 30 * 1000;
 
     /**
      * Runs a plugin's script, in place of an older copy of it if the page has one.
@@ -39,25 +40,43 @@ const JF_WEB = (function () {
      */
     function start(name, main) {
         const all = window.__jfPluginScripts || (window.__jfPluginScripts = {});
+        // running: the copy that's running. wanted: the build the server had at the last look. failed: a build
+        // that couldn't start.
+        const plugin = all[name] || (all[name] = { running: null, wanted: JF_PAGE_BUILD, failed: null });
         const log = (...args) => console.info(`[${name}]`, ...args);
 
         const begin = () => {
-            const running = all[name];
-            if (running && running.build === JF_PAGE_BUILD) {
-                return; // already running (the tag is in the page twice)
+            const old = plugin.running;
+            if ((old && old.build === JF_PAGE_BUILD) || plugin.wanted !== JF_PAGE_BUILD) {
+                return; // already running (the tag is in the page twice), or out of date itself by now
             }
-            if (running) {
-                if (running.isBusy()) {
-                    setTimeout(begin, 500);
-                    return;
+            if (old && old.isBusy()) {
+                setTimeout(begin, 500);
+                return;
+            }
+            if (old) {
+                old.stop();
+            }
+            try {
+                run((old && old.state) || {});
+                if (old) {
+                    log('updated in place');
                 }
-                running.stop();
-                log('updated in place');
+            } catch (err) {
+                log('could not start', err);
+                plugin.failed = JF_PAGE_BUILD;
+                plugin.running.stop();
+                if (old) {
+                    old.run(old.state);
+                }
             }
+        };
+
+        const run = (state) => {
             const cleanups = [];
             const busyChecks = [];
             const life = {
-                state: (running && running.state) || {},
+                state,
                 on(target, type, listener, options) {
                     target.addEventListener(type, listener, options);
                     cleanups.push(() => target.removeEventListener(type, listener, options));
@@ -74,9 +93,10 @@ const JF_WEB = (function () {
                 onStop: (fn) => cleanups.push(fn),
                 busy: (fn) => busyChecks.push(fn),
             };
-            all[name] = {
+            plugin.running = {
                 build: JF_PAGE_BUILD,
-                state: life.state,
+                state,
+                run,
                 isBusy: () => busyChecks.some((fn) => fn()),
                 stop() {
                     cleanups.splice(0).forEach((fn) => {
@@ -88,13 +108,13 @@ const JF_WEB = (function () {
                     });
                 },
             };
-            lookForUpdates(life, log);
+            lookForUpdates(plugin, life);
             main(life);
         };
         begin();
     }
 
-    function lookForUpdates(life, log) {
+    function lookForUpdates(plugin, life) {
         if (!ownSrc) {
             return;
         }
@@ -107,11 +127,17 @@ const JF_WEB = (function () {
             }
             lastLook = Date.now();
             loading = true;
+            // A request that hangs (the server going down, the device asleep) mustn't end the looking.
+            const giveUp = new AbortController();
+            const timer = setTimeout(() => giveUp.abort(), LOOK_TIMEOUT_MS);
             try {
                 // Cheap: the server answers 304 while it's unchanged.
-                const response = await fetch(ownSrc, { cache: 'no-cache' });
+                const response = await fetch(ownSrc, { cache: 'no-cache', signal: giveUp.signal });
                 const found = response.ok && /const JF_PAGE_BUILD = "([0-9a-f]+)"/.exec(await response.text());
-                if (found && found[1] !== JF_PAGE_BUILD) {
+                if (found) {
+                    plugin.wanted = found[1];
+                }
+                if (found && found[1] !== JF_PAGE_BUILD && found[1] !== plugin.failed) {
                     const url = new URL(ownSrc);
                     url.searchParams.set('build', found[1]);
                     const script = document.createElement('script');
@@ -123,8 +149,10 @@ const JF_WEB = (function () {
                 }
             } catch (err) {
                 // offline, or the server is restarting: look again later
+            } finally {
+                clearTimeout(timer);
+                loading = false;
             }
-            loading = false;
         }
 
         life.on(document, 'visibilitychange', look);
