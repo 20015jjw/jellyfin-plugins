@@ -73,6 +73,11 @@ listing the last touches and what the script made of them: where each one landed
 tap, swipe or hold, and whether the browser cancelled it. It stays on in that browser until you open
 `?pgdebug=0`.
 
+**After an update:** an open page keeps running the old script until it's reloaded. The script checks
+now and then (when the page comes back on screen, and every 10 minutes), and if the server has a newer
+one, shows *"… was updated. Reload to use the new version. [Reload]"* (over a video only for a moment,
+then again when you leave the player). Changing the plugin's settings counts too.
+
 ## Install
 
 In Jellyfin: **Dashboard > Plugins > Repositories > add**

@@ -68,6 +68,11 @@ The Continue Watching part changes what the server returns, so it works the same
 TV apps and the mobile apps. Nothing in the database is changed: disable or
 uninstall the plugin and the row is back to normal.
 
+**After an update:** an open page keeps running the old script until it's reloaded. The script checks
+now and then (when the page comes back on screen, and every 10 minutes), and if the server has a newer
+one, shows *"… was updated. Reload to use the new version. [Reload]"* (over a video only for a moment,
+then again when you leave the player). Changing the plugin's settings counts too.
+
 ## Install
 
 In Jellyfin: **Dashboard > Plugins > Repositories > add**

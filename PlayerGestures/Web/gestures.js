@@ -156,6 +156,9 @@
     // It's looked up by Shared/jf-web.js, which is served in front of this script.
     const playbackManager = JF_WEB.playbackManagerLookup('player-gestures', log);
 
+    // After an update, an open page keeps this old copy until it's reloaded: say so.
+    JF_WEB.watchForUpdates('Player Gestures', log);
+
     /** The playback manager's state for what's playing, or null. */
     function playerState() {
         const pm = playbackManager();

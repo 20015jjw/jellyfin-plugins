@@ -36,7 +36,9 @@ public static class PageScript
     }
 
     /// <summary>
-    /// Puts the script together: <c>{ const CONFIG_NAME = settings; helpers; script }</c>.
+    /// Puts the script together: <c>{ const CONFIG_NAME = settings; const JF_PAGE_BUILD = "…"; helpers; script }</c>.
+    /// JF_PAGE_BUILD is a hash of the rest, so a page can tell that its copy is out of date (the plugin was
+    /// updated, or its settings changed) by fetching the script again and comparing.
     /// </summary>
     /// <param name="script">The plugin's own script.</param>
     /// <param name="configName">The name the script reads its settings from, such as <c>MY_PLUGIN_CONFIG</c>.</param>
@@ -45,9 +47,10 @@ public static class PageScript
     /// <returns>The script as sent.</returns>
     public static byte[] Build(string script, string configName, object settings, JsonSerializerOptions? jsonOptions = null)
     {
-        var body = "{\nconst " + configName + " = " + JsonSerializer.Serialize(settings, jsonOptions) + ";\n"
-            + Helpers.Value + "\n"
-            + script + "\n}\n";
+        var config = "const " + configName + " = " + JsonSerializer.Serialize(settings, jsonOptions) + ";\n";
+        var rest = Helpers.Value + "\n" + script + "\n}\n";
+        var build = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(config + rest)), 0, 8).ToLowerInvariant();
+        var body = "{\n" + config + "const JF_PAGE_BUILD = \"" + build + "\";\n" + rest;
         return Encoding.UTF8.GetBytes(body);
     }
 

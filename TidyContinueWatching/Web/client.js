@@ -32,6 +32,9 @@
     // Looked up by Shared/jf-web.js, which is served in front of this script.
     const playbackManager = JF_WEB.playbackManagerLookup('tidy-continue-watching', log);
 
+    // After an update, an open page keeps this old copy until it's reloaded: say so.
+    JF_WEB.watchForUpdates('Tidy Continue Watching', log);
+
     // ---- the player ---------------------------------------------------------------------------------------
 
     function playerView() {
