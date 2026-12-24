@@ -163,6 +163,7 @@
             }
         } else if (action === 'next' && pick(result, 'ItemId')) {
             busyUntil = Date.now() + 15000;
+            window.__jfPluginsHoldReload = Date.now() + BANNER_MS + 15000;
             const nextId = pick(result, 'ItemId');
             const nextName = pick(result, 'ItemName');
             const finished = pick(result, 'FinishedName');
@@ -171,6 +172,7 @@
                 showBanner(`Moved on to ${nextName}${at}: you finished ${finished}${from ? ' on ' + from : ''}.`, 'Back', () => {
                     keepPlaying.add(now.itemId);
                     busyUntil = Date.now() + 15000;
+                    window.__jfPluginsHoldReload = Date.now() + 15000;
                     playItem(now.itemId, now.ticks, now.serverId);
                 });
             } else {
@@ -247,6 +249,13 @@
     let bannerTimer = 0;
 
     function showBanner(text, actionLabel, action) {
+        // While this banner (and its Undo or Back) is up, the page mustn't reload for a plugin update, and the
+        // update notice, which sits in the same spot, waits (Shared/jf-web.js).
+        window.__jfPluginsHoldReload = Date.now() + BANNER_MS + 2000;
+        const notice = document.getElementById('jf-plugins-update');
+        if (notice) {
+            notice.classList.remove('jfp-show');
+        }
         if (!banner) {
             const style = document.createElement('style');
             style.textContent = `

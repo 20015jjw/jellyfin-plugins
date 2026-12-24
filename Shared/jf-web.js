@@ -95,6 +95,12 @@ const JF_WEB = (function () {
     const RESTORE_KEY = 'jfPluginsRestore';
     const RESTORE_WITHIN_MS = 2 * 60 * 1000;
 
+    // Banners of the plugins' own that matter more than this notice (they carry Undo or Back): it waits for
+    // them. A plugin that has just moved the player (and shows such a banner) also sets
+    // window.__jfPluginsHoldReload to a time before which the page shouldn't reload.
+    const OTHER_BANNERS = '.tcw-banner.tcw-show';
+    const held = () => (window.__jfPluginsHoldReload || 0) > Date.now();
+
     let outdated = false; // shared by this copy's checks; each plugin's copy has its own
 
     /**
@@ -142,7 +148,7 @@ const JF_WEB = (function () {
                 if (!/dashboard|configurationpage|plugins/i.test(location.hash)) {
                     reloadPage(log, null);
                 }
-            } else if (video && video.paused) {
+            } else if (video && video.paused && !held()) {
                 reloadPage(log, { paused: true });
             }
         });
@@ -156,7 +162,7 @@ const JF_WEB = (function () {
             const src = e.target.currentSrc || e.target.src;
             const started = lastSrc !== null && src !== lastSrc;
             lastSrc = src;
-            if (started && outdated) {
+            if (started && outdated && !held()) {
                 reloadPage(log, { paused: false });
             } else {
                 check(false);
@@ -295,7 +301,7 @@ const JF_WEB = (function () {
     function createNotice() {
         const style = document.createElement('style');
         style.textContent = `
-#${NOTICE_ID} { position: fixed; top: max(4.5em, calc(env(safe-area-inset-top) + 3.5em)); left: 50%; z-index: 2147483003;
+#${NOTICE_ID} { position: fixed; top: max(4.5em, calc(env(safe-area-inset-top) + 3.5em)); left: 50%; z-index: 2147483001;
   transform: translate(-50%, -12px); opacity: 0; transition: opacity .25s, transform .25s; pointer-events: none;
   display: flex; align-items: center; gap: .9em; max-width: min(92vw, 40em); padding: .65em .7em .65em 1.1em;
   border-radius: 14px; background: rgba(20,20,20,.86); color: #fff; box-shadow: 0 4px 18px rgba(0,0,0,.45);
@@ -333,6 +339,12 @@ const JF_WEB = (function () {
 
     function showNotice(notice) {
         if (notice.dataset.dismissed) {
+            return;
+        }
+        clearTimeout(Number(notice.dataset.wait));
+        if (document.querySelector(OTHER_BANNERS)) {
+            // Same spot as another banner that matters more: wait until it's gone.
+            notice.dataset.wait = String(setTimeout(() => showNotice(notice), 1000));
             return;
         }
         // In fullscreen, only the fullscreen element and what's inside it is drawn.

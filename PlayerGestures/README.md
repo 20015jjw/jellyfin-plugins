@@ -86,7 +86,9 @@ reloads itself at a moment that costs nothing:
   very settings): it just reloads.
 
 Fullscreen doesn't survive a reload: browsers only enter it on a tap or click. While a video plays, a
-notice says the page will reload at the next episode, with a **Reload** button to do it now.
+notice says the page will reload at the next episode, with a **Reload** button to do it now. Tidy Continue
+Watching's banners come first: while one is up (with its Undo or Back), the page doesn't reload and the
+notice waits.
 
 ## Install
 
