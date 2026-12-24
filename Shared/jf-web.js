@@ -131,7 +131,9 @@ const JF_WEB = (function () {
     /**
      * Whether this page is in a SyncPlay group (watching together). Asked of the web client's plugin manager,
      * found among its modules like the playback manager (looked for again at most every 5 seconds until
-     * found); while it can't be found, the answer is no.
+     * found). Null when it can't tell: callers about to reload treat that as yes.
+     *
+     * @returns {boolean | null} Whether it is.
      */
     function inSyncPlayGroup() {
         try {
@@ -152,9 +154,12 @@ const JF_WEB = (function () {
             }
             const plugin = syncPlay && syncPlay.firstOfType('syncplay');
             const manager = plugin && plugin.instance && plugin.instance.Manager;
-            return !!(manager && typeof manager.isSyncPlayEnabled === 'function' && manager.isSyncPlayEnabled());
+            if (!manager || typeof manager.isSyncPlayEnabled !== 'function') {
+                return null;
+            }
+            return !!manager.isSyncPlayEnabled();
         } catch (err) {
-            return false;
+            return null;
         }
     }
 
@@ -253,7 +258,8 @@ const JF_WEB = (function () {
                 });
             }
             await checking;
-            return outdated;
+            // Only on a fresh answer: a server that can't be reached (restarting) is no place to reload into.
+            return lastAnswered && outdated;
         }
 
         /**
@@ -264,7 +270,7 @@ const JF_WEB = (function () {
         async function okToReloadPlayer(pm) {
             const state = pm && pm.getCurrentPlayer() && pm.getPlayerState(pm.getCurrentPlayer());
             const item = state && state.NowPlayingItem;
-            if (!item || item.Type === 'TvChannel' || !item.RunTimeTicks || inSyncPlayGroup()) {
+            if (!item || item.Type === 'TvChannel' || !item.RunTimeTicks || inSyncPlayGroup() !== false) {
                 return false;
             }
             return (await lookAgain()) && canRestore();
@@ -291,7 +297,10 @@ const JF_WEB = (function () {
             return checking;
         }
 
+        let lastAnswered = false; // whether the last fetch got an answer from the server
+
         async function fetchBuild() {
+            lastAnswered = false;
             try {
                 const response = await fetch(ownSrc, { cache: 'no-cache', credentials: 'same-origin' });
                 if (response.status === 404) {
@@ -307,13 +316,24 @@ const JF_WEB = (function () {
                     } else if (!wasGone) {
                         showUpdateToast(); // its wording depends on it
                     }
+                    lastAnswered = true;
                     return outdated;
                 }
                 if (!response.ok) {
                     return outdated; // the server is restarting
                 }
                 const text = await response.text();
+                lastAnswered = true;
                 const match = /const JF_PAGE_BUILD = "([0-9a-f]+)"/.exec(text);
+                // A version from before build ids (a downgrade) is different too; anything else without one (a
+                // proxy's login page, say) tells nothing.
+                const older = !match && /^\{\nconst [A-Z_]+_CONFIG = /.test(text)
+                    && /javascript/i.test(response.headers.get('Content-Type') || '');
+                if (older && !outdated) {
+                    outdated = true;
+                    log('the server has an older version of this plugin; the page reloads at the next good moment');
+                    addToNotice(pluginName);
+                }
                 const wasOff = turnedOff;
                 if (match) {
                     // Turned off: the reloaded page won't have this plugin's script (see restoreAfterReload). Turned
@@ -775,9 +795,15 @@ const JF_WEB = (function () {
                     } catch (err) {
                         return;
                     }
-                    // Only a shift within the restored queue is corrected (on an iPad your own tap starts it); any
-                    // other video is one you picked yourself.
-                    if (now && now !== saved.itemId && saved.ids.includes(now)) {
+                    let index = -1;
+                    try {
+                        index = pm.getCurrentPlaylistIndex(player);
+                    } catch (err) {
+                        // unknown: leave it
+                    }
+                    // Only a shift the restart caused itself: still at the queue position it started at (Next or
+                    // Previous, or a pick of your own, move away from it).
+                    if (now && now !== saved.itemId && saved.ids.includes(now) && index === (saved.startIndex || 0)) {
                         log('the queue came back shifted; starting the right video on its own');
                         if (saved.paused) {
                             armPaused(); // the right one comes back paused too
@@ -1021,6 +1047,17 @@ const JF_WEB = (function () {
             entry.release = t.holdsReload ? holdReload(duration > 0 ? duration + 2000 : 24 * 3600 * 1000) : null;
             return key;
         }
+
+        // Entering or leaving fullscreen: take the stack along (only the fullscreen element is drawn).
+        const follow = () => {
+            const fs = document.fullscreenElement || document.webkitFullscreenElement;
+            const parent = fs && fs !== document.documentElement ? fs : document.body;
+            if (box.parentNode && box.parentNode !== parent) {
+                parent.appendChild(box);
+            }
+        };
+        document.addEventListener('fullscreenchange', follow);
+        document.addEventListener('webkitfullscreenchange', follow);
 
         shared.toasts = { show, hide: remove };
         return shared.toasts;
