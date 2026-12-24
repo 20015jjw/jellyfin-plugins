@@ -26,6 +26,8 @@
         return; // Already loaded (a second copy of the tag); one set of listeners is enough.
     }
     window.__playerGestures = config.version;
+    // Before the enabled check: turning the plugin back on is a change an open page should pick up too.
+    JF_WEB.watchForUpdates('Player Gestures', (...args) => console.info('[Player Gestures]', ...args));
     if (!config.enabled) {
         return;
     }
@@ -156,8 +158,6 @@
     // It's looked up by Shared/jf-web.js, which is served in front of this script.
     const playbackManager = JF_WEB.playbackManagerLookup('player-gestures', log);
 
-    // After an update, an open page keeps this old copy until it's reloaded: say so.
-    JF_WEB.watchForUpdates('Player Gestures', log);
 
     /** The playback manager's state for what's playing, or null. */
     function playerState() {

@@ -164,13 +164,20 @@ const JF_WEB = (function () {
             if (document.visibilityState !== 'visible' || !(await check(false))) {
                 return;
             }
-            const video = playingVideo();
             if (!inPlayer()) {
                 if (nothingToLose()) {
                     reloadPage(log, null);
                 }
-            } else if (video && video.paused && !held()) {
-                reloadPage(log, { paused: true, pm: playbackManager() });
+                return;
+            }
+            // Give the other plugins' own checks for a tab that's back a moment first (Tidy Continue Watching
+            // moves a paused player to where another device got to, and then holds reloads off).
+            await new Promise((resolve) => setTimeout(resolve, 2500));
+            const video = playingVideo();
+            const pm = playbackManager();
+            if (document.visibilityState === 'visible' && inPlayer() && video && video.paused && !held()
+                && pm && pm.getCurrentPlayer()) {
+                reloadPage(log, { paused: true, pm });
             }
         });
 
@@ -218,6 +225,9 @@ const JF_WEB = (function () {
      * no music or other media loaded.
      */
     function nothingToLose() {
+        if (held()) {
+            return false; // a message with Undo or Back is up
+        }
         if (location.hash && !/^#\/(home|details|tv|movies|music|list|livetv|homevideos|favorites)(\.html)?([?&]|$)/i.test(location.hash)) {
             return false;
         }
@@ -300,7 +310,7 @@ const JF_WEB = (function () {
             log('could not remember the video before reloading', err);
         }
         // Reload onto the home screen: the player's own address doesn't survive a reload.
-        if (sessionStorage.getItem(RESTORE_KEY)) {
+        if (sessionStorage.getItem(RESTORE_KEY) || inPlayer()) {
             history.replaceState(history.state, '', location.pathname + location.search + '#/home');
         }
         location.reload();
@@ -345,6 +355,16 @@ const JF_WEB = (function () {
                 };
                 document.addEventListener('playing', pauseOnce, true);
                 setTimeout(() => document.removeEventListener('playing', pauseOnce, true), 30000);
+            }
+            if (!saved.paused) {
+                // A browser may refuse to start sound without a tap (iPad Safari does, after a reload): then
+                // say so, rather than leave a paused video with no explanation.
+                setTimeout(() => {
+                    const video = playingVideo();
+                    if (video && video.paused && inPlayer()) {
+                        toast({ key: UPDATE_TOAST, text: 'Reloaded for a plugin update. Tap play to carry on.', durationMs: 8000 });
+                    }
+                }, 5000);
             }
             pm.play({
                 ids: saved.ids,
@@ -469,7 +489,12 @@ const JF_WEB = (function () {
         function show(t) {
             const key = t.key || 'toast-' + ++count;
             let entry = items.get(key);
-            if (!entry) {
+            if (entry) {
+                // Shown again: it's the newest now, last to be dropped.
+                items.delete(key);
+                items.set(key, entry);
+                box.appendChild(entry.el);
+            } else {
                 const el = document.createElement('div');
                 el.className = 'jfp-toast';
                 el.setAttribute('role', 'status');

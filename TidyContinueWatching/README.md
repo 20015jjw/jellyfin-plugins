@@ -70,15 +70,17 @@ uninstall the plugin and the row is back to normal.
 
 **After an update:** an open page keeps running the old script until it's reloaded, so the script
 checks now and then (when the page comes back on screen, when you pause, and every 10 minutes) whether
-the server has a newer one. Changing the plugin's settings counts too. Once it's out of date, the page
+the server has a newer one. Once it's out of date, the page
 reloads itself at a moment that costs nothing:
 
 - **In the player, when the next episode starts** (or any other video): the page reloads and starts that
-  episode again, at the same spot.
+  episode again, at the same spot, with the rest of the queue. An iPad won't start sound without a tap
+  after a reload, so there it waits for you to press play.
 - **In the player, when you come back to the page with the video paused:** it reloads and comes back to the
   same spot, still paused, with the same audio and subtitle tracks.
-- **Anywhere else, when you come back to the page** (except the Dashboard, where you may be changing those
-  very settings): it just reloads.
+- **Elsewhere, when you come back to the page:** it just reloads, but only on pages with nothing to lose
+  (home, libraries, a show's page; no dialog open, nothing being typed, no music playing). Not on the
+  Dashboard, where you may be changing those very settings.
 
 Fullscreen doesn't survive a reload: browsers only enter it on a tap or click. While a video plays, a
 notice says the page will reload at the next episode, with a **Reload** button to do it now. The plugins' messages
