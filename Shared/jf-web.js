@@ -90,6 +90,7 @@ const JF_WEB = (function () {
 
     let pmModules = null; // { req, ids } once found
     let lastScan = 0;
+    let webpackRequire = null;
 
     /**
      * The webpack modules that could hold the playback manager. Finding them means reading the source of every
@@ -114,6 +115,7 @@ const JF_WEB = (function () {
                 const src = String(req.m[id]);
                 return src.includes('seekPercent') && src.includes('getCurrentPlayer') && src.includes('toggleFullscreen');
             });
+            webpackRequire = req || webpackRequire;
             if (ids.length) {
                 pmModules = { req, ids };
             }
@@ -121,6 +123,37 @@ const JF_WEB = (function () {
             log('could not look for the playback manager', err);
         }
         return pmModules;
+    }
+
+    let syncPlay; // undefined: not looked for yet; null: not found
+
+    /**
+     * Whether this page is in a SyncPlay group (watching together). Asked of the web client's plugin manager,
+     * found among its modules like the playback manager; if that fails, the answer is no.
+     */
+    function inSyncPlayGroup() {
+        try {
+            if (syncPlay === undefined) {
+                syncPlay = null;
+                const req = webpackRequire || (playbackManagerModules('jf-syncplay', () => {}, true) && webpackRequire);
+                for (const id of Object.keys((req && req.m) || {})) {
+                    const src = String(req.m[id]);
+                    if (!src.includes('firstOfType') || !src.includes('loadPlugin')) {
+                        continue;
+                    }
+                    const plugins = Object.values(req(id) || {}).find((v) => v && typeof v.firstOfType === 'function');
+                    if (plugins) {
+                        syncPlay = plugins;
+                        break;
+                    }
+                }
+            }
+            const plugin = syncPlay && syncPlay.firstOfType('syncplay');
+            const manager = plugin && plugin.instance && plugin.instance.Manager;
+            return !!(manager && typeof manager.isSyncPlayEnabled === 'function' && manager.isSyncPlayEnabled());
+        } catch (err) {
+            return false;
+        }
     }
 
     // ---- reloading after an update ----------------------------------------------------------------------
@@ -160,7 +193,9 @@ const JF_WEB = (function () {
         };
     }
 
-    const held = () => reloads.holds.some((h) => h.until > Date.now());
+    // A page may still run Tidy Continue Watching 1.4.2.0 or older (one plugin updated, not the other), whose
+    // own banner, with its Undo or Back, doesn't hold reloads off by itself.
+    const held = () => reloads.holds.some((h) => h.until > Date.now()) || !!document.querySelector('.tcw-banner.tcw-show');
 
     /**
      * Whether the video that just started is a paused one coming back after an update reload, rather than one
@@ -207,6 +242,23 @@ const JF_WEB = (function () {
         // another plugin's will be can't be known for sure (it may be going too): then no reload in the player.
         let turnedOff = false;
         const canRestore = () => !turnedOff;
+
+        /**
+         * Right before reloading in the player by itself: look at the server once more (the plugin may have
+         * been turned off or removed since the update was found), and stay out of a SyncPlay group's way.
+         */
+        async function okToReloadPlayer() {
+            if (inSyncPlayGroup()) {
+                return false;
+            }
+            if (!checking) {
+                checking = fetchBuild().finally(() => {
+                    checking = null;
+                });
+            }
+            await checking;
+            return outdated && canRestore();
+        }
         if (!shared.copies.includes(pluginName)) {
             shared.copies.push(pluginName);
         }
@@ -232,8 +284,14 @@ const JF_WEB = (function () {
         async function fetchBuild() {
             try {
                 const response = await fetch(ownSrc, { cache: 'no-cache', credentials: 'same-origin' });
+                if (response.status === 404) {
+                    // Uninstalled: like turned off, it won't be on the reloaded page to start the video again.
+                    turnedOff = true;
+                    setNoRestore(pluginName, true);
+                    return outdated;
+                }
                 if (!response.ok) {
-                    return outdated; // the server is restarting, or the plugin was removed
+                    return outdated; // the server is restarting
                 }
                 const text = await response.text();
                 const match = /const JF_PAGE_BUILD = "([0-9a-f]+)"/.exec(text);
@@ -308,7 +366,7 @@ const JF_WEB = (function () {
             const position = ((state && state.PlayState && state.PlayState.PositionTicks) || 0) / 1e7;
             const missedStart = missedItem !== null && missedItem === currentItem() && position < 90;
             missedItem = null;
-            if (video.paused || missedStart) {
+            if ((video.paused || missedStart) && await okToReloadPlayer()) {
                 reloadPage(log, { paused: video.paused, pm });
             }
         });
@@ -370,7 +428,7 @@ const JF_WEB = (function () {
                     && document.visibilityState === 'visible') {
                     const video = playingVideo();
                     const pm = playbackManager() || findPlaybackManager('jf-update', true, () => {}, true);
-                    if (pm && canRestore()) {
+                    if (pm && canRestore() && await okToReloadPlayer() && currentItem() === itemId) {
                         reloadPage(log, { paused: video ? video.paused : false, pm });
                     }
                 }
@@ -456,10 +514,13 @@ const JF_WEB = (function () {
                     }
                     if (playlist.length > 1 && index >= 0) {
                         // Not the whole of a very long queue: the ids go in the address of the request that fetches
-                        // them. 100 ahead is as many as the web client queues for a show by itself.
-                        const from = Math.max(0, index - 10);
-                        ids = playlist.slice(from, index + 101).map((i) => i.Id);
-                        startIndex = index - from;
+                        // them. 100 ahead is as many as the web client queues for a show by itself. And no item
+                        // twice: the server returns each only once, which would shift the start onto another.
+                        const ahead = [...new Set(playlist.slice(index, index + 101).map((i) => i.Id))];
+                        const behind = [...new Set(playlist.slice(Math.max(0, index - 10), index).map((i) => i.Id))]
+                            .filter((id) => !ahead.includes(id));
+                        ids = behind.concat(ahead);
+                        startIndex = behind.length;
                     }
                 } catch (err) {
                     log('could not read the queue; only this item comes back', err);
@@ -468,6 +529,7 @@ const JF_WEB = (function () {
                     at: Date.now(),
                     ids,
                     startIndex,
+                    itemId: item.Id,
                     serverId: item.ServerId,
                     ticks: ps.PositionTicks || 0,
                     mediaSourceId: ps.MediaSourceId,
@@ -604,14 +666,14 @@ const JF_WEB = (function () {
                 // A browser may refuse to start sound without a tap (iPad Safari does, after a reload): then
                 // say so, rather than leave a paused video with no explanation.
                 const restartedAt = Date.now();
-                let started = false;
+                let playingSeen = false;
                 const onPlaying = () => {
-                    started = true;
+                    playingSeen = true;
                 };
                 document.addEventListener('playing', onPlaying, true);
                 const look = () => {
                     const video = playingVideo();
-                    if (started || userActedSince(restartedAt)) {
+                    if (playingSeen || userActedSince(restartedAt)) {
                         document.removeEventListener('playing', onPlaying, true);
                     } else if (inPlayer() && video && video.paused && (video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA
                         || (video.readyState >= HTMLMediaElement.HAVE_METADATA && video.networkState !== HTMLMediaElement.NETWORK_LOADING))) {
@@ -632,6 +694,40 @@ const JF_WEB = (function () {
                 log('could not start the video again after reloading', err);
                 toast({ key: UPDATE_TOAST, text: "Reloaded for a plugin update, but the video couldn't be started again.", durationMs: 10000 });
             };
+            // If the server left an item of the queue out, the start index points at another one: then start
+            // just the right one.
+            if (saved.itemId) {
+                const checkItem = (e) => {
+                    if (!(e.target instanceof HTMLVideoElement)) {
+                        return;
+                    }
+                    const player = pm.getCurrentPlayer();
+                    if (!player) {
+                        return; // not set up yet: look at the next one
+                    }
+                    document.removeEventListener('playing', checkItem, true);
+                    let now = null;
+                    try {
+                        const state = pm.getPlayerState(player);
+                        now = state && state.NowPlayingItem && state.NowPlayingItem.Id;
+                    } catch (err) {
+                        return;
+                    }
+                    if (now && now !== saved.itemId) {
+                        log('the queue came back shifted; starting the right video on its own');
+                        pm.play({
+                            ids: [saved.itemId],
+                            serverId: saved.serverId || api.serverId(),
+                            startPositionTicks: Math.round(saved.ticks),
+                            mediaSourceId: saved.mediaSourceId,
+                            audioStreamIndex: saved.audioStreamIndex,
+                            subtitleStreamIndex: saved.subtitleStreamIndex,
+                        });
+                    }
+                };
+                document.addEventListener('playing', checkItem, true);
+                setTimeout(() => document.removeEventListener('playing', checkItem, true), 3 * 60 * 1000);
+            }
             try {
                 Promise.resolve(pm.play({
                     ids: saved.ids,
@@ -653,12 +749,17 @@ const JF_WEB = (function () {
         return /^#\/video/.test(location.hash) || !!document.querySelector('#videoOsdPage:not(.hide)');
     }
 
-    /** Notes that a plugin's copy won't reload the player by itself (it was turned off), for the notice's wording. */
     /** Whether some plugin's copy on this page is still on, and so will start the video again after a reload. */
     function anyCopyRestores() {
         return shared.copies.some((n) => !shared.noRestore.includes(n));
     }
 
+    /** Whether some out-of-date plugin's copy will reload the player by itself. */
+    function anOutdatedCopyReloads() {
+        return shared.updated.some((n) => !shared.noRestore.includes(n));
+    }
+
+    /** Notes that a plugin's copy won't reload the player by itself (turned off or removed). */
     function setNoRestore(pluginName, on) {
         shared.noRestore = shared.noRestore.filter((n) => n !== pluginName).concat(on ? [pluginName] : []);
     }
@@ -696,7 +797,7 @@ const JF_WEB = (function () {
         toast({
             key: UPDATE_TOAST,
             text: `${list} ${names.length > 1 ? 'have' : 'has'} a new version or settings. `
-                + (player && anyCopyRestores()
+                + (player && anOutdatedCopyReloads()
                     ? 'The page reloads at a good moment, such as the next video, or reload now.'
                     : 'Reload to use the new version.'),
             actionLabel: 'Reload',
