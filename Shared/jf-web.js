@@ -18,7 +18,7 @@ const JF_WEB = (function () {
     const shared = window.__jfPluginsShared || (window.__jfPluginsShared = {});
     const defaults = {
         toasts: null, updated: [], updateDismissed: false, updateHooked: false,
-        holds: [], reloading: false, restoredPausedAt: 0, watchers: [],
+        holds: [], reloading: false, restoredPausedAt: 0,
     };
     Object.keys(defaults).forEach((k) => {
         if (!(k in shared)) {
@@ -171,7 +171,7 @@ const JF_WEB = (function () {
      */
     function quietStart() {
         const at = reloads.restoredPausedAt;
-        const quiet = at > 0 && Date.now() - at < 30000 && !userActedSince(at);
+        const quiet = at > 0 && Date.now() - at < 3 * 60 * 1000 && !userActedSince(at);
         reloads.restoredPausedAt = 0;
         return quiet;
     }
@@ -203,13 +203,10 @@ const JF_WEB = (function () {
             return;
         }
         let lastCheck = 0;
+        // Turned off, this plugin's script won't be on the reloaded page to start the video again, and whether
+        // another plugin's will be can't be known for sure (it may be going too): then no reload in the player.
         let turnedOff = false;
-        if (!reloads.watchers.includes(pluginName)) {
-            reloads.watchers.push(pluginName);
-        }
-        // Whether a reloaded page will start the video again: some plugin that does it (this or another one,
-        // through this same file) has to still be on after the reload.
-        const canRestore = () => !turnedOff || reloads.watchers.some((n) => n !== pluginName);
+        const canRestore = () => !turnedOff;
 
         async function check(force) {
             if (outdated || (!force && Date.now() - lastCheck < RECHECK_MS)) {
@@ -269,11 +266,18 @@ const JF_WEB = (function () {
             }
             const video = playingVideo();
             const pm = playbackManager() || findPlaybackManager('jf-update', true, () => {}, true);
-            if (document.visibilityState === 'visible' && inPlayer() && video && video.paused && !held()
-                && pm && pm.getCurrentPlayer()) {
-                if (canRestore()) {
-                    reloadPage(log, { paused: true, pm });
-                }
+            if (document.visibilityState !== 'visible' || !inPlayer() || !video || held() || !pm || !pm.getCurrentPlayer()
+                || !canRestore()) {
+                return;
+            }
+            // Paused, or a new video that started while the tab was hidden and is still near its start (a reload
+            // costs a few seconds of it, not more).
+            const state = pm.getPlayerState(pm.getCurrentPlayer());
+            const position = ((state && state.PlayState && state.PlayState.PositionTicks) || 0) / 1e7;
+            const missedStart = missedItem !== null && missedItem === currentItem() && position < 90;
+            missedItem = null;
+            if (video.paused || missedStart) {
+                reloadPage(log, { paused: video.paused, pm });
             }
         });
 
@@ -282,6 +286,7 @@ const JF_WEB = (function () {
         // the item that tells: the playback manager's, which may only change a moment after the stream starts.
         let lastItem = null;
         let lastSrc = null;
+        let missedItem = null; // a new video that started while the tab was hidden
         const currentItem = () => {
             const pm = playbackManager();
             const state = pm && pm.getPlayerState(pm.getCurrentPlayer());
@@ -319,6 +324,10 @@ const JF_WEB = (function () {
                 await new Promise((resolve) => setTimeout(resolve, 300));
                 // Not in a tab you're not looking at (sound playing in the background): a reloaded page there
                 // usually may not start sound again. Coming back to the tab is the next chance.
+                if (document.visibilityState !== 'visible') {
+                    missedItem = itemId;
+                    return;
+                }
                 if (await whenNotHeld(5000) && lastItem === itemId && inPlayer() && currentItem() === itemId
                     && document.visibilityState === 'visible') {
                     const video = playingVideo();
@@ -451,6 +460,10 @@ const JF_WEB = (function () {
                 } catch (err) {
                     // reload anyway; the server ends the old playback on its own
                 }
+            } else if (video && !force) {
+                // In the player, but what's playing can't be read just now: reloading would lose it.
+                reloads.reloading = false;
+                return;
             } else {
                 log('reloading for the update');
             }
@@ -512,7 +525,8 @@ const JF_WEB = (function () {
                 // fresh start (see quietStart).
                 reloads.restoredPausedAt = restoredAt;
                 document.addEventListener('playing', pauseOnce, true);
-                setTimeout(() => document.removeEventListener('playing', pauseOnce, true), 30000);
+                // Until it first plays (however slowly the stream starts), with a backstop.
+                setTimeout(() => document.removeEventListener('playing', pauseOnce, true), 3 * 60 * 1000);
             }
             if (!saved.paused) {
                 // A browser may refuse to start sound without a tap (iPad Safari does, after a reload): then
@@ -527,8 +541,10 @@ const JF_WEB = (function () {
                     const video = playingVideo();
                     if (started || !inPlayer() || userActedSince(restartedAt)) {
                         document.removeEventListener('playing', onPlaying, true);
-                    } else if (video && video.paused && video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) {
-                        // Loaded and ready, yet not playing: the browser refused to start it.
+                    } else if (video && video.paused && (video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA
+                        || (video.readyState >= HTMLMediaElement.HAVE_METADATA && video.networkState !== HTMLMediaElement.NETWORK_LOADING))) {
+                        // Loaded (or done loading what it will without playing), yet not playing: the browser
+                        // refused to start it.
                         document.removeEventListener('playing', onPlaying, true);
                         toast({ key: UPDATE_TOAST, text: 'Reloaded for a plugin update. Tap play to carry on.', durationMs: 8000 });
                     } else if (Date.now() - restartedAt < 30000) {
@@ -589,7 +605,7 @@ const JF_WEB = (function () {
         toast({
             key: UPDATE_TOAST,
             text: `${list} ${names.length > 1 ? 'have' : 'has'} a new version or settings. `
-                + (player ? 'The page reloads when the next video starts, or reload now.' : 'Reload to use the new version.'),
+                + (player ? 'The page reloads at a good moment, such as the next video, or reload now.' : 'Reload to use the new version.'),
             actionLabel: 'Reload',
             action: () => {
                 const video = playingVideo();
