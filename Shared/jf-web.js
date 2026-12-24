@@ -125,16 +125,18 @@ const JF_WEB = (function () {
         return pmModules;
     }
 
-    let syncPlay; // undefined: not looked for yet; null: not found
+    let syncPlay = null; // the web client's plugin manager, once found
+    let syncPlayTried = 0;
 
     /**
      * Whether this page is in a SyncPlay group (watching together). Asked of the web client's plugin manager,
-     * found among its modules like the playback manager; if that fails, the answer is no.
+     * found among its modules like the playback manager (looked for again at most every 5 seconds until
+     * found); while it can't be found, the answer is no.
      */
     function inSyncPlayGroup() {
         try {
-            if (syncPlay === undefined) {
-                syncPlay = null;
+            if (!syncPlay && Date.now() - syncPlayTried > 5000) {
+                syncPlayTried = Date.now();
                 const req = webpackRequire || (playbackManagerModules('jf-syncplay', () => {}, true) && webpackRequire);
                 for (const id of Object.keys((req && req.m) || {})) {
                     const src = String(req.m[id]);
@@ -717,8 +719,10 @@ const JF_WEB = (function () {
                 };
                 setTimeout(look, 3000);
             }
+            let stopCheckingItem = () => {};
             const failed = (err) => {
                 reloads.restoredPausedAt = 0;
+                stopCheckingItem();
                 log('could not start the video again after reloading', err);
                 toast({ key: UPDATE_TOAST, text: "Reloaded for a plugin update, but the video couldn't be started again.", durationMs: 10000 });
             };
@@ -727,6 +731,11 @@ const JF_WEB = (function () {
             if (saved.itemId) {
                 const checkItem = (e) => {
                     if (!(e.target instanceof HTMLVideoElement)) {
+                        return;
+                    }
+                    if (userActedSince(started)) {
+                        // You've picked something yourself since: leave it alone.
+                        document.removeEventListener('playing', checkItem, true);
                         return;
                     }
                     const player = pm.getCurrentPlayer();
@@ -756,8 +765,9 @@ const JF_WEB = (function () {
                         });
                     }
                 };
+                stopCheckingItem = () => document.removeEventListener('playing', checkItem, true);
                 document.addEventListener('playing', checkItem, true);
-                setTimeout(() => document.removeEventListener('playing', checkItem, true), 3 * 60 * 1000);
+                setTimeout(stopCheckingItem, 3 * 60 * 1000);
             }
             try {
                 Promise.resolve(pm.play({
@@ -814,7 +824,17 @@ const JF_WEB = (function () {
             // Over a video it only shows for a moment, so it's shown again on every change of page: briefly when
             // a video opens (rather than staying over it), and for good when you leave the player.
             shared.updateHooked = true;
-            window.addEventListener('hashchange', () => setTimeout(showUpdateToast, 500));
+            // The web client may change pages with pushState, which fires no event: watch the address.
+            let lastHash = location.hash;
+            const onPageChange = () => {
+                if (location.hash !== lastHash) {
+                    lastHash = location.hash;
+                    setTimeout(showUpdateToast, 500);
+                }
+            };
+            window.addEventListener('hashchange', onPageChange);
+            window.addEventListener('popstate', onPageChange);
+            setInterval(onPageChange, 1000);
         }
     }
 
